@@ -26,44 +26,66 @@ async function newRecoveryCode() {
   return { shown: code.match(/.{4}/g)!.join('-'), hash: await hash(code) };
 }
 
-/** Finds this person in the family, or adds them. */
-async function findOrAddMember(homeId: Types.ObjectId, who: Who) {
+/** More waiting requests than this and new ones are refused. */
+const MAX_WAITING = 10;
+
+const removed = () => new AppError(403, 'REMOVED', 'You are no longer a member of this family');
+
+/** The active member these details belong to, if there is one. */
+async function findActive(homeId: Types.ObjectId, who: Who) {
   const nameKey = key(who.name);
   const sameRelation = await Membership.find({ homeId, relation: who.relation, status: 'active' });
 
-  let member = sameRelation.find((m) => m.nameKey === nameKey);
-  if (!member && nameKey === '') {
-    if (sameRelation.length > 1) {
-      throw new AppError(409, 'NAME_NEEDED', 'Type your name, so we know which one you are');
-    }
-    member = sameRelation[0];
+  const named = sameRelation.find((m) => m.nameKey === nameKey);
+  if (named || nameKey !== '') return named;
+  if (sameRelation.length > 1) {
+    throw new AppError(409, 'NAME_NEEDED', 'Type your name, so we know which one you are');
   }
-  if (member) return member;
+  return sameRelation[0];
+}
 
+/**
+ * Finds this person in the family, or records them. A new person is `pending`
+ * until an admin accepts, unless they hold the recovery code.
+ */
+async function findOrAddMember(homeId: Types.ObjectId, who: Who, status: 'active' | 'pending') {
+  const found = await findActive(homeId, who);
+  if (found) return found;
+
+  const nameKey = key(who.name);
+  if (status === 'pending') {
+    const waiting = await Membership.countDocuments({ homeId, status: 'pending' });
+    if (waiting >= MAX_WAITING) {
+      throw new AppError(409, 'TOO_MANY_REQUESTS', 'Ask your admin to clear the waiting requests');
+    }
+  }
+  const identity = { homeId, relation: who.relation, nameKey };
   try {
-    const added = await Membership.create({
-      homeId,
-      relation: who.relation,
-      name: who.name,
-      nameKey,
-      role: 'member',
-    });
-    await recordActivity({
-      homeId,
-      actorId: added._id,
-      action: 'member.joined',
-      entityType: 'member',
-      entityId: added._id,
-    });
+    const added = await Membership.create({ ...identity, name: who.name, role: 'member', status });
+    if (status === 'active') await recordJoined(added);
     return added;
   } catch (error) {
     if (!isDuplicate(error)) throw error;
-    // The same person was added a moment ago, or was removed earlier.
-    const existing = await Membership.findOne({ homeId, relation: who.relation, nameKey });
-    if (existing?.status === 'active') return existing;
-    throw new AppError(403, 'REMOVED', 'You are no longer a member of this family');
+    // Asked before, added a moment ago, or was removed earlier.
+    const existing = await Membership.findOne(identity);
+    if (!existing || existing.status === 'removed' || existing.status === 'left') throw removed();
+    if (existing.status !== 'active') {
+      existing.status = status;
+      await existing.save();
+      if (status === 'active') await recordJoined(existing);
+    }
+    return existing;
   }
 }
+
+const recordJoined = (member: { _id: Types.ObjectId; homeId: Types.ObjectId }) =>
+  recordActivity({
+    homeId: member.homeId,
+    actorId: member._id,
+    action: 'member.joined',
+    entityType: 'member',
+    entityId: member._id,
+  });
 
 export function createFamilyService(tokens: Tokens) {
   // Checked for unknown families, so they take as long as known ones.
@@ -125,7 +147,47 @@ export function createFamilyService(tokens: Tokens) {
       const attempt = await takeAttempt(home._id, 'pin');
       if (!(await verify(home.pinHash, input.pin))) return attempt.failed(wrongLogin());
       await attempt.succeeded();
-      return session(home, await findOrAddMember(home._id, input));
+      const member = await findOrAddMember(home._id, input, 'pending');
+      if (member.status === 'active') return session(home, member);
+      return {
+        pending: true as const,
+        requestToken: await tokens.issueJoinRequest(member.id),
+        family: { name: home.name },
+      };
+    },
+
+    /** What a waiting person's phone asks. An accepted request signs in once. */
+    async joinStatus(requestToken: string) {
+      const id = await tokens.verifyJoinRequest(requestToken);
+      const member = await Membership.findById(id);
+      if (member?.status === 'pending') return { status: 'pending' as const };
+      if (member?.status !== 'active') return { status: 'declined' as const };
+      const claimed = await Membership.updateOne(
+        { _id: member._id, awaitingSignIn: true },
+        { awaitingSignIn: false },
+      );
+      const home = await Home.findById(member.homeId);
+      if (claimed.modifiedCount !== 1 || !home) {
+        throw new AppError(401, 'SESSION_EXPIRED', 'Please log in again');
+      }
+      return { status: 'accepted' as const, session: await session(home, member) };
+    },
+
+    /** A family with other people in it must keep an admin who is signed in. */
+    async logOut(refreshToken: string) {
+      const memberId = await tokens.memberOf(refreshToken);
+      const me = memberId
+        ? await Membership.findOne({ _id: memberId, status: 'active', role: 'admin' })
+        : null;
+      if (me) {
+        const others = { homeId: me.homeId, status: 'active' as const, _id: { $ne: me._id } };
+        const hasOthers = await Membership.exists(others);
+        const hasAdmin = await Membership.exists({ ...others, role: 'admin' });
+        if (hasOthers && !hasAdmin) {
+          throw new AppError(409, 'LAST_ADMIN', 'Make someone else admin, then log out');
+        }
+      }
+      await tokens.revoke(refreshToken);
     },
 
     async resetPin(input: Who & { recoveryCode: string; newPin: string }) {
@@ -138,7 +200,7 @@ export function createFamilyService(tokens: Tokens) {
       const attempt = await takeAttempt(home._id, 'recovery');
       if (!(await verify(home.recoveryCodeHash, code))) return attempt.failed(wrongRecovery());
       await attempt.succeeded();
-      const member = await findOrAddMember(home._id, input);
+      const member = await findOrAddMember(home._id, input, 'active');
 
       const recovery = await newRecoveryCode();
       // Matching the old hash makes each recovery code usable once.
@@ -166,8 +228,14 @@ export function createFamilyService(tokens: Tokens) {
         createdAt: 1,
         _id: 1,
       });
+      // Only admins see who is waiting.
+      const waiting =
+        me.role === 'admin'
+          ? await Membership.find({ homeId: me.homeId, status: 'pending' }).sort({ updatedAt: 1 })
+          : [];
       return {
         family: { name: home.name },
+        requests: waiting.map((m) => ({ id: String(m._id), relation: m.relation, name: m.name })),
         members: members.map((m) => ({
           id: String(m._id),
           relation: m.relation,

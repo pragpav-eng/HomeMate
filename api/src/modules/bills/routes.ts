@@ -32,7 +32,12 @@ export function billRoutes(app: FastifyInstance, options: { tokens: Tokens }) {
     return reply.status(204).send();
   });
 
-  app.post<ById>('/bills/:id/pay', async (request, reply) => {
+  app.get<ById>('/receipts/:id', async (request) =>
+    bills.receipt(await currentMember(request, tokens), request.params.id),
+  );
+
+  // Room for a receipt photo.
+  app.post<ById>('/bills/:id/pay', { bodyLimit: 2_000_000 }, async (request, reply) => {
     const me = await currentMember(request, tokens);
     await bills.pay(me, request.params.id, parse(payBillSchema, request.body));
     return reply.status(204).send();

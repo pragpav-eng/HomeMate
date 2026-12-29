@@ -10,7 +10,6 @@ val Mist = Color(0xFFF7F9FA)
 val White = Color(0xFFFFFFFF)
 
 val TealTint = Color(0xFFD7F0F1)
-val PlumTint = Color(0xFFE9E4F5)
 val Ink = Color(0xFF1B1F24)
 val InkMuted = Color(0xFF4A5560)
 val Outline = Color(0xFF74808A)

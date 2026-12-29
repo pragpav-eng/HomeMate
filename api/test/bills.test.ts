@@ -3,6 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { Membership } from '../src/modules/family/model.js';
 import { dayInMonth, isRealDate, nextMonth, todayInIndia } from '../src/lib/dates.js';
 import { splitEqually } from '../src/lib/money.js';
 import { Bill, BillPayment } from '../src/modules/bills/model.js';
@@ -44,9 +45,17 @@ const call = (who: Person, method: Method, url: string, payload?: object) =>
 
 async function signIn(url: string, familyName: string, relation: string): Promise<Person> {
   const payload = { familyName, relation, pin: '482915' };
-  const body = (await app.inject({ method: 'POST', url, payload })).json();
+  let body = (await app.inject({ method: 'POST', url, payload })).json();
+  if (body.pending) {
+    // An admin accepts, then the same details sign straight in.
+    await Membership.updateMany({ status: 'pending' }, { status: 'active' });
+    body = (await app.inject({ method: 'POST', url, payload })).json();
+  }
   const family = (await call(body, 'GET', '/family')).json();
-  return { ...body, id: family.members.find((m: { you: boolean }) => m.you).id };
+  return {
+    ...body,
+    id: family.members.find((m: { you: boolean }) => m.you).id,
+  };
 }
 const createFamily = (name: string) => signIn('/families', name, 'dad');
 const joinFamily = (name: string, relation: string) => signIn('/families/join', name, relation);
@@ -57,7 +66,7 @@ const billBody = (changes: object = {}) => ({
   amountPaise: 10_000,
   dueDate: '2026-01-31',
   assignedTo: null,
-  repeatsMonthly: false,
+  frequency: 'once',
   requestId: randomUUID(),
   ...changes,
 });
@@ -116,7 +125,7 @@ describe('adding and paying bills', () => {
 
   it('creates one next bill however often it is paid and undone', async () => {
     const dad = await createFamily('Sharma Family');
-    const january = await addBill(dad, { repeatsMonthly: true });
+    const january = await addBill(dad, { frequency: 'monthly' });
 
     for (let i = 0; i < 2; i += 1) {
       expect((await pay(dad, january.id)).statusCode).toBe(204);
@@ -151,10 +160,7 @@ describe('adding and paying bills', () => {
     await pay(dad, bill.id);
 
     const detail = (await call(dad, 'GET', `/bills/${bill.id}`)).json();
-    expect(detail.history.map((p: { undone: boolean }) => p.undone).sort()).toEqual([
-      false,
-      true,
-    ]);
+    expect(detail.history.map((p: { undone: boolean }) => p.undone).sort()).toEqual([false, true]);
   });
 
   it('must be unpaid to change or delete', async () => {
@@ -260,5 +266,122 @@ describe('one family cannot touch another', () => {
     expect((await pay(sharma, bill.id, { paidBy: rao.id })).statusCode).toBe(400);
     expect((await pay(sharma, bill.id, { splitBetween: [rao.id] })).statusCode).toBe(400);
     expect(await Expense.countDocuments()).toBe(0);
+  });
+});
+
+describe('repeat options', () => {
+  const nextDue = async (changes: object) => {
+    const dad = await createFamily('Sharma Family');
+    const bill = await addBill(dad, changes);
+    await pay(dad, bill.id);
+    await undo(dad, bill.id);
+    await pay(dad, bill.id);
+    return (await list(dad)).upcoming.map((b: { dueDate: string }) => b.dueDate);
+  };
+
+  it('repeats weekly, yearly and every few days, without duplicates', async () => {
+    expect(await nextDue({ frequency: 'weekly' })).toEqual(['2026-02-07']);
+    await mongoose.connection.dropDatabase();
+    expect(await nextDue({ frequency: 'custom', everyDays: 45 })).toEqual(['2026-03-17']);
+    await mongoose.connection.dropDatabase();
+    expect(await nextDue({ frequency: 'yearly', dueDate: '2028-02-29' })).toEqual(['2029-02-28']);
+  });
+
+  it('can change from monthly to weekly', async () => {
+    const dad = await createFamily('Sharma Family');
+    const bill = await addBill(dad, { frequency: 'monthly' });
+    const changed = billBody({ frequency: 'weekly' });
+    expect((await call(dad, 'PUT', `/bills/${bill.id}`, changed)).statusCode).toBe(200);
+    await pay(dad, bill.id);
+    expect((await list(dad)).upcoming[0].dueDate).toBe('2026-02-07');
+  });
+
+  it('needs a day count for a custom repeat', async () => {
+    const dad = await createFamily('Sharma Family');
+    const body = billBody({ frequency: 'custom' });
+    expect((await call(dad, 'POST', '/bills', body)).statusCode).toBe(400);
+  });
+});
+
+describe('payment details', () => {
+  const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64');
+
+  it('keeps notes, method and receipt, and hides the receipt from others', async () => {
+    const dad = await createFamily('Sharma Family');
+    const rao = await createFamily('Rao Family');
+    const bill = await addBill(dad, {
+      type: 'other',
+      notes: 'Flat 4',
+      payTo: 'owner@okbank',
+    });
+    expect((await pay(dad, bill.id, { method: 'upi', receipt: photo })).statusCode).toBe(204);
+
+    const detail = (await call(dad, 'GET', `/bills/${bill.id}`)).json();
+    expect(detail.bill).toMatchObject({
+      notes: 'Flat 4',
+      payTo: 'owner@okbank',
+    });
+    expect(detail.history[0]).toMatchObject({
+      method: 'upi',
+      hasReceipt: true,
+    });
+
+    const url = `/receipts/${detail.history[0].id}`;
+    expect((await call(dad, 'GET', url)).json().image).toBe(photo);
+    expect((await call(rao, 'GET', url)).statusCode).toBe(404);
+  });
+
+  it('refuses unsafe links and files that are not photos', async () => {
+    const dad = await createFamily('Sharma Family');
+    for (const payTo of ['http://pay.example.com', 'javascript:alert(1)', 'tel:123']) {
+      expect((await call(dad, 'POST', '/bills', billBody({ payTo }))).statusCode).toBe(400);
+    }
+    const bill = await addBill(dad);
+    const notPhoto = Buffer.from('hello').toString('base64');
+    expect((await pay(dad, bill.id, { receipt: notPhoto })).statusCode).toBe(400);
+  });
+});
+
+describe('home summary', () => {
+  const home = async (who: Person) => (await call(who, 'GET', '/home')).json();
+
+  it('shows the late part of what is pending, the same as the bills screen', async () => {
+    const dad = await createFamily('Iyer Family');
+    await addBill(dad, { amountPaise: 3_000, dueDate: '2020-01-05' });
+
+    const { bills } = await home(dad);
+    expect(bills).toMatchObject({ pendingPaise: 3_000, overduePaise: 3_000 });
+    expect((await call(dad, 'GET', '/bills')).json().summary).toEqual(bills);
+  });
+
+  it('counts a split bill once and shows only this family', async () => {
+    const dad = await createFamily('Sharma Family');
+    const rao = await createFamily('Rao Family');
+    const split = await addBill(dad, { amountPaise: 5_000 });
+    const whole = await addBill(dad, { amountPaise: 2_000 });
+    await addBill(dad);
+    await pay(dad, split.id, { splitBetween: [dad.id] });
+    await pay(dad, whole.id);
+
+    const mine = await home(dad);
+    expect(mine).toMatchObject({
+      spentThisMonthPaise: 7_000,
+      pendingCount: 1,
+      paidCount: 2,
+    });
+    expect(mine.nextBills).toHaveLength(1);
+    expect(mine.activity[0]).toMatchObject({ action: 'bill.paid' });
+    expect(mine.bills.paidThisMonthPaise).toBe(7_000);
+    expect(await home(rao)).toMatchObject({
+      bills: {
+        monthTotalPaise: 0,
+        pendingPaise: 0,
+        overduePaise: 0,
+        paidThisMonthPaise: 0,
+      },
+      spentThisMonthPaise: 0,
+      pendingCount: 0,
+      nextBills: [],
+    });
   });
 });

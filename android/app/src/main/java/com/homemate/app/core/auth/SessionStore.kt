@@ -28,19 +28,39 @@ data class Session(
     val recoveryCode: String? = null,
 )
 
+/** Asked to join a family and waiting for an admin. */
+@Serializable
+data class PendingJoin(
+    val requestToken: String,
+    val familyName: String,
+    val declined: Boolean = false,
+)
+
 /** The signed-in session, saved encrypted with an Android Keystore key. */
 @Singleton
 class SessionStore @Inject constructor(@ApplicationContext context: Context) {
     private val preferences = context.getSharedPreferences("session", Context.MODE_PRIVATE)
-    private val _session = MutableStateFlow(load())
+    private val _session = MutableStateFlow<Session?>(read(ENTRY))
     val session: StateFlow<Session?> = _session.asStateFlow()
+
+    private val _pending = MutableStateFlow<PendingJoin?>(read(PENDING))
+    val pending: StateFlow<PendingJoin?> = _pending.asStateFlow()
 
     @Synchronized
     fun save(session: Session) {
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val sealed = cipher.iv + cipher.doFinal(Json.encodeToString(session).toByteArray())
-        preferences.edit { putString(ENTRY, Base64.encodeToString(sealed, Base64.NO_WRAP)) }
+        write(ENTRY, Json.encodeToString(session))
+        savePending(null)
         _session.value = session
+    }
+
+    @Synchronized
+    fun savePending(pending: PendingJoin?) {
+        if (pending == null) {
+            preferences.edit { remove(PENDING) }
+        } else {
+            write(PENDING, Json.encodeToString(pending))
+        }
+        _pending.value = pending
     }
 
     @Synchronized
@@ -49,14 +69,20 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         _session.value = null
     }
 
-    private fun load(): Session? {
-        val stored = preferences.getString(ENTRY, null) ?: return null
+    private fun write(entry: String, text: String) {
+        val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val sealed = cipher.iv + cipher.doFinal(text.toByteArray())
+        preferences.edit { putString(entry, Base64.encodeToString(sealed, Base64.NO_WRAP)) }
+    }
+
+    private inline fun <reified T> read(entry: String): T? {
+        val stored = preferences.getString(entry, null) ?: return null
         return runCatching {
             val sealed = Base64.decode(stored, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, IV_SIZE))
             }
-            Json.decodeFromString<Session>(
+            Json.decodeFromString<T>(
                 String(cipher.doFinal(sealed, IV_SIZE, sealed.size - IV_SIZE)),
             )
         }.getOrNull() // unreadable means signed out
@@ -83,6 +109,7 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "homemate.session"
         const val ENTRY = "family-session"
+        const val PENDING = "join-request"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_SIZE = 12
     }

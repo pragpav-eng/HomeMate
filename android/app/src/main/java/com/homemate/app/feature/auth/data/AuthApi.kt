@@ -38,6 +38,26 @@ data class AuthResponse(
     val recoveryCode: String? = null,
 )
 
+/** Either signed in, or waiting for an admin with a [requestToken]. */
+@Serializable
+data class JoinResponse(
+    val family: FamilyDto,
+    val accessToken: String? = null,
+    val refreshToken: String? = null,
+    val pending: Boolean = false,
+    val requestToken: String? = null,
+)
+
+@Serializable
+data class JoinStatusRequest(val requestToken: String)
+
+@Serializable
+data class JoinStatusResponse(
+    /** "pending", "accepted" or "declined". */
+    val status: String,
+    val session: AuthResponse? = null,
+)
+
 @Serializable
 data class TokenResponse(val accessToken: String, val refreshToken: String)
 
@@ -46,7 +66,10 @@ interface AuthApi {
     suspend fun createFamily(@Body body: CreateOrJoinRequest): AuthResponse
 
     @POST("families/join")
-    suspend fun joinFamily(@Body body: CreateOrJoinRequest): AuthResponse
+    suspend fun joinFamily(@Body body: CreateOrJoinRequest): JoinResponse
+
+    @POST("families/join/status")
+    suspend fun joinStatus(@Body body: JoinStatusRequest): JoinStatusResponse
 
     @POST("families/reset-pin")
     suspend fun resetPin(@Body body: ResetPinRequest): AuthResponse

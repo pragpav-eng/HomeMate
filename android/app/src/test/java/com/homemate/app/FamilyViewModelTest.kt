@@ -33,6 +33,9 @@ class FamilyViewModelTest {
         override suspend fun setAdmin(memberId: String, admin: Boolean) =
             ApiResult.Success(Unit)
 
+        override suspend fun answer(requestId: String, accept: Boolean) =
+            ApiResult.Success(Unit)
+
         override suspend fun remove(memberId: String) = removeResult.also {
             if (it is ApiResult.Success) members = members.filterNot { m -> m.id == memberId }
         }

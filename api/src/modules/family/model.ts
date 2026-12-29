@@ -36,7 +36,14 @@ const membershipSchema = new Schema(
     name: { type: String, default: '' },
     nameKey: { type: String, default: '' },
     role: { type: String, enum: ['admin', 'member'], required: true },
-    status: { type: String, enum: ['active', 'left', 'removed'], default: 'active' },
+    /** `pending` waits for an admin; `declined` may ask again. */
+    status: {
+      type: String,
+      enum: ['active', 'left', 'removed', 'pending', 'declined'],
+      default: 'active',
+    },
+    /** True between being accepted and first signing in with the request. */
+    awaitingSignIn: { type: Boolean, default: false },
   },
   { timestamps: true },
 );

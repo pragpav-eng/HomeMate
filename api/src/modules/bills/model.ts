@@ -1,4 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
+import { FREQUENCIES } from './recurrence.js';
 
 export const BILL_TYPES = [
   'rent',
@@ -7,11 +8,21 @@ export const BILL_TYPES = [
   'wifi',
   'gas',
   'maintenance',
+  'other',
 ] as const;
+export const PAYMENT_METHODS = ['upi', 'cash', 'bank'] as const;
 export type BillType = (typeof BILL_TYPES)[number];
 
-const home = { type: Schema.Types.ObjectId, ref: 'Home', required: true } as const;
-const member = { type: Schema.Types.ObjectId, ref: 'Membership', required: true } as const;
+const home = {
+  type: Schema.Types.ObjectId,
+  ref: 'Home',
+  required: true,
+} as const;
+const member = {
+  type: Schema.Types.ObjectId,
+  ref: 'Membership',
+  required: true,
+} as const;
 
 const billSchema = new Schema(
   {
@@ -20,13 +31,22 @@ const billSchema = new Schema(
     name: { type: String, required: true },
     amountPaise: { type: Number, required: true },
     dueDate: { type: String, required: true },
-    assignedTo: { type: Schema.Types.ObjectId, ref: 'Membership', default: null },
+    assignedTo: {
+      type: Schema.Types.ObjectId,
+      ref: 'Membership',
+      default: null,
+    },
     status: { type: String, enum: ['unpaid', 'paid'], default: 'unpaid' },
     paidOn: { type: String, default: null },
-    repeatsMonthly: { type: Boolean, default: false },
+    frequency: { type: String, enum: FREQUENCIES, default: 'once' },
+    /** Only for a custom repeat. */
+    everyDays: { type: Number, default: 0 },
+    notes: { type: String, default: '' },
+    /** A UPI ID or https link the family uses to pay this bill. */
+    payTo: { type: String, default: '' },
     /** Shared by every month of a repeating bill. */
     seriesId: { type: Schema.Types.ObjectId, required: true },
-    /** The series' month slot, `YYYY-MM`. Never changes, so no month repeats. */
+    /** The series slot (month or date). Fixed, so no slot repeats. */
     period: { type: String, required: true },
     /** The day the bill is meant to fall on, even after a short month. */
     dueDay: { type: Number, required: true },
@@ -49,6 +69,8 @@ const paymentSchema = new Schema(
     paidOn: { type: String, required: true },
     paidBy: member,
     recordedBy: member,
+    method: { type: String, enum: PAYMENT_METHODS, default: 'cash' },
+    hasReceipt: { type: Boolean, default: false },
     requestId: { type: String, required: true },
     voidedAt: { type: Date, default: null },
   },
@@ -57,5 +79,20 @@ const paymentSchema = new Schema(
 paymentSchema.index({ homeId: 1, seriesId: 1, createdAt: -1 });
 paymentSchema.index({ homeId: 1, requestId: 1 }, { unique: true });
 
+const receiptSchema = new Schema(
+  {
+    homeId: home,
+    paymentId: {
+      type: Schema.Types.ObjectId,
+      ref: 'BillPayment',
+      required: true,
+    },
+    image: { type: Buffer, required: true },
+  },
+  { timestamps: true },
+);
+receiptSchema.index({ homeId: 1, paymentId: 1 }, { unique: true });
+
+export const Receipt = mongoose.model('Receipt', receiptSchema);
 export const Bill = mongoose.model('Bill', billSchema);
 export const BillPayment = mongoose.model('BillPayment', paymentSchema);

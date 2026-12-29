@@ -1,12 +1,14 @@
 import mongoose, { isValidObjectId, Types, type ClientSession } from 'mongoose';
-import { dayInMonth, dayOf, monthOf, nextMonth, todayInIndia } from '../../lib/dates.js';
+import { dayOf, daysBetween, monthOf, todayInIndia } from '../../lib/dates.js';
 import { AppError } from '../../lib/errors.js';
 import { formatRupees, splitEqually } from '../../lib/money.js';
 import { recordActivity } from '../activity/model.js';
 import type { CurrentMember } from '../auth/member.js';
 import { Expense, Settlement } from '../expenses/model.js';
 import { Membership } from '../family/model.js';
-import { Bill, BillPayment } from './model.js';
+import { people, type People } from '../family/people.js';
+import { Bill, BillPayment, Receipt } from './model.js';
+import { nextOccurrence, periodFor } from './recurrence.js';
 import type { BillInput, PayInput } from './schema.js';
 
 const notFound = () => new AppError(404, 'NOT_FOUND', 'Bill not found');
@@ -18,9 +20,11 @@ type BillDoc = NonNullable<Awaited<ReturnType<typeof findBill>>>;
 
 async function findBill(me: CurrentMember, id: string, session: ClientSession | null = null) {
   if (!isValidObjectId(id)) throw notFound();
-  const bill = await Bill.findOne({ _id: id, homeId: me.homeId, deletedAt: null }).session(
-    session,
-  );
+  const bill = await Bill.findOne({
+    _id: id,
+    homeId: me.homeId,
+    deletedAt: null,
+  }).session(session);
   if (!bill) throw notFound();
   return bill;
 }
@@ -39,24 +43,7 @@ async function requireMembers(me: CurrentMember, ids: string[]) {
   return members.map((m) => m._id);
 }
 
-/** Names of everyone who was ever in the family, so old records stay readable. */
-async function people(homeId: Types.ObjectId) {
-  const members = await Membership.find({ homeId });
-  const byId = new Map(
-    members.map((m) => [
-      String(m._id),
-      { id: String(m._id), name: m.name ?? '', relation: m.relation, left: m.status !== 'active' },
-    ]),
-  );
-  return (id: unknown) => (id ? (byId.get(String(id)) ?? null) : null);
-}
-
-function view(
-  bill: BillDoc,
-  me: CurrentMember,
-  person: Awaited<ReturnType<typeof people>>,
-  today: string,
-) {
+export function billView(bill: BillDoc, me: CurrentMember, person: People, today: string) {
   return {
     id: String(bill._id),
     type: bill.type,
@@ -66,9 +53,35 @@ function view(
     assignedTo: person(bill.assignedTo),
     status: bill.status,
     paidOn: bill.paidOn ?? null,
-    repeatsMonthly: bill.repeatsMonthly,
+    frequency: bill.frequency,
+    everyDays: bill.everyDays,
+    notes: bill.notes,
+    payTo: bill.payTo,
+    dueInDays: daysBetween(today, bill.dueDate),
     overdue: bill.status === 'unpaid' && bill.dueDate < today,
     canEdit: me.role === 'admin' || me.id.equals(bill.createdBy),
+  };
+}
+
+/** The money totals shown on the Bills screen and the dashboard. */
+export async function billTotals(me: CurrentMember, today: string) {
+  const scope = { homeId: me.homeId, deletedAt: null };
+  const month = monthOf(today);
+  const thisMonth = { $gte: `${month}-01`, $lte: `${month}-31` };
+  const sum = (records: { amountPaise: number }[]) =>
+    records.reduce((total, record) => total + record.amountPaise, 0);
+  const [dueThisMonth, unpaid, payments] = await Promise.all([
+    Bill.find({ ...scope, dueDate: thisMonth }),
+    Bill.find({ ...scope, status: 'unpaid', dueDate: { $lte: `${month}-31` } }),
+    BillPayment.find({ homeId: me.homeId, voidedAt: null, paidOn: thisMonth }),
+  ]);
+  return {
+    monthTotalPaise: sum(dueThisMonth),
+    // Everything late or due by the end of this month.
+    pendingPaise: sum(unpaid),
+    // The late part of what is pending.
+    overduePaise: sum(unpaid.filter((bill) => bill.dueDate < today)),
+    paidThisMonthPaise: sum(payments),
   };
 }
 
@@ -81,31 +94,33 @@ const activity = (me: CurrentMember, action: string, bill: BillDoc) => ({
   details: { name: bill.name, amountPaise: bill.amountPaise },
 });
 
-/** Adds next month's bill once. Paying again after an undo finds it already there. */
+/** Adds the next bill once. Paying again after an undo finds it already there. */
 async function addNextBill(bill: BillDoc, session: ClientSession) {
-  const period = nextMonth(bill.period);
-  // The date follows the latest due date, which may have been moved by hand.
-  const dueMonth = nextMonth(
-    monthOf(bill.dueDate) > bill.period ? monthOf(bill.dueDate) : bill.period,
-  );
+  const next = nextOccurrence(bill);
   const assignee =
     bill.assignedTo &&
-    (await Membership.exists({ _id: bill.assignedTo, status: 'active' }).session(session));
+    (await Membership.exists({
+      _id: bill.assignedTo,
+      status: 'active',
+    }).session(session));
 
   await Bill.updateOne(
-    { homeId: bill.homeId, seriesId: bill.seriesId, period },
+    { homeId: bill.homeId, seriesId: bill.seriesId, period: next.period },
     {
       $setOnInsert: {
         type: bill.type,
         name: bill.name,
         amountPaise: bill.amountPaise,
-        dueDate: dayInMonth(dueMonth, bill.dueDay),
+        dueDate: next.dueDate,
         dueDay: bill.dueDay,
         assignedTo: assignee ? bill.assignedTo : null,
         status: 'unpaid',
-        repeatsMonthly: true,
+        frequency: bill.frequency,
+        everyDays: bill.everyDays,
+        notes: bill.notes,
+        payTo: bill.payTo,
         createdBy: bill.createdBy,
-        requestId: `${String(bill.seriesId)}:${period}`,
+        requestId: `${String(bill.seriesId)}:${next.period}`,
       },
     },
     { upsert: true, session },
@@ -115,7 +130,11 @@ async function addNextBill(bill: BillDoc, session: ClientSession) {
 /** People in the split who have settled with the payer since it was made. */
 async function settledSince(
   me: CurrentMember,
-  expense: { paidBy: Types.ObjectId; createdAt: Date; shares: { membershipId: Types.ObjectId }[] },
+  expense: {
+    paidBy: Types.ObjectId;
+    createdAt: Date;
+    shares: { membershipId: Types.ObjectId }[];
+  },
   session: ClientSession,
 ) {
   const others = expense.shares
@@ -134,7 +153,7 @@ async function settledSince(
 
 export function createBillService() {
   async function one(me: CurrentMember, bill: BillDoc) {
-    return view(bill, me, await people(me.homeId), todayInIndia());
+    return billView(bill, me, await people(me.homeId), todayInIndia());
   }
 
   return {
@@ -150,8 +169,9 @@ export function createBillService() {
       ]);
       return {
         today,
-        upcoming: unpaid.map((bill) => view(bill, me, person, today)),
-        paid: paid.map((bill) => view(bill, me, person, today)),
+        summary: await billTotals(me, today),
+        upcoming: unpaid.map((bill) => billView(bill, me, person, today)),
+        paid: paid.map((bill) => billView(bill, me, person, today)),
       };
     },
 
@@ -159,14 +179,21 @@ export function createBillService() {
     async detail(me: CurrentMember, id: string) {
       const bill = await findBill(me, id);
       const person = await people(me.homeId);
-      const payments = await BillPayment.find({ homeId: me.homeId, seriesId: bill.seriesId })
+      const payments = await BillPayment.find({
+        homeId: me.homeId,
+        seriesId: bill.seriesId,
+      })
         .sort({ paidOn: -1, createdAt: -1 })
         .limit(60);
       const current = payments.find((p) => p.billId.equals(bill._id) && !p.voidedAt);
-      const split = await Expense.exists({ homeId: me.homeId, billId: bill._id, deletedAt: null });
+      const split = await Expense.exists({
+        homeId: me.homeId,
+        billId: bill._id,
+        deletedAt: null,
+      });
 
       return {
-        bill: view(bill, me, person, todayInIndia()),
+        bill: billView(bill, me, person, todayInIndia()),
         canUndo: !!current && (me.role === 'admin' || me.id.equals(current.recordedBy)),
         split: !!split,
         history: payments.map((p) => ({
@@ -176,8 +203,18 @@ export function createBillService() {
           paidBy: person(p.paidBy),
           recordedBy: person(p.recordedBy),
           undone: !!p.voidedAt,
+          method: p.method,
+          hasReceipt: p.hasReceipt,
         })),
       };
+    },
+
+    async receipt(me: CurrentMember, paymentId: string) {
+      const receipt = isValidObjectId(paymentId)
+        ? await Receipt.findOne({ homeId: me.homeId, paymentId })
+        : null;
+      if (!receipt) throw new AppError(404, 'NOT_FOUND', 'Receipt not found');
+      return { image: receipt.image.toString('base64') };
     },
 
     async create(me: CurrentMember, input: BillInput & { requestId: string }) {
@@ -188,7 +225,7 @@ export function createBillService() {
           ...input,
           homeId: me.homeId,
           seriesId,
-          period: monthOf(input.dueDate),
+          period: periodFor(input.frequency, input.dueDate),
           dueDay: dayOf(input.dueDate),
           createdBy: me.id,
         });
@@ -197,7 +234,10 @@ export function createBillService() {
       } catch (error) {
         // The same request sent twice: return the bill it already made.
         if (!isDuplicate(error)) throw error;
-        const existing = await Bill.findOne({ homeId: me.homeId, requestId: input.requestId });
+        const existing = await Bill.findOne({
+          homeId: me.homeId,
+          requestId: input.requestId,
+        });
         if (!existing) throw error;
         return one(me, existing);
       }
@@ -212,8 +252,18 @@ export function createBillService() {
       if (input.assignedTo) await requireMembers(me, [input.assignedTo]);
       // Keep "the 31st" when only other details change on a short month.
       if (input.dueDate !== bill.dueDate) bill.dueDay = dayOf(input.dueDate);
+      // Changing between day and month repeats needs a new kind of slot.
+      const slotKindChanged =
+        periodFor(input.frequency, input.dueDate).length !== bill.period.length;
       bill.set(input);
-      await bill.save();
+      if (slotKindChanged) bill.period = periodFor(input.frequency, input.dueDate);
+      try {
+        await bill.save();
+      } catch (error) {
+        if (!isDuplicate(error)) throw error;
+        bill.seriesId = new Types.ObjectId();
+        await bill.save();
+      }
       await recordActivity(activity(me, 'bill.changed', bill));
       return one(me, bill);
     },
@@ -236,9 +286,12 @@ export function createBillService() {
         throw new AppError(400, 'FUTURE_DATE', 'Payment date cannot be in the future');
       }
       await requireMembers(me, [input.paidBy]);
-      const sharers = input.splitBetween.length
-        ? await requireMembers(me, input.splitBetween)
-        : [];
+      const sharers = input.splitBetween.length ? await requireMembers(me, input.splitBetween) : [];
+
+      const image = input.receipt ? Buffer.from(input.receipt, 'base64') : null;
+      if (image && !image.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) {
+        throw new AppError(400, 'BAD_PHOTO', 'The receipt must be a photo');
+      }
 
       await mongoose.connection.transaction(async (session) => {
         const bill = await findBill(me, id, session);
@@ -267,8 +320,13 @@ export function createBillService() {
           paidBy: input.paidBy,
           recordedBy: me.id,
           requestId: input.requestId,
+          method: input.method,
+          hasReceipt: !!image,
         };
-        await BillPayment.create([payment], { session });
+        const [saved] = await BillPayment.create([payment], { session });
+        if (image) {
+          await Receipt.create([{ homeId: me.homeId, paymentId: saved!._id, image }], { session });
+        }
 
         if (sharers.length) {
           const expense = {
@@ -284,7 +342,7 @@ export function createBillService() {
           };
           await Expense.create([expense], { session });
         }
-        if (bill.repeatsMonthly) await addNextBill(bill, session);
+        if (bill.frequency !== 'once') await addNextBill(bill, session);
         await recordActivity(activity(me, 'bill.paid', bill), session);
       });
     },

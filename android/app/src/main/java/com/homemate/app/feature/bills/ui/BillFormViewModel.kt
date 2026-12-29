@@ -27,7 +27,11 @@ data class BillForm(
     val amount: String = "",
     val dueDate: String = todayInIndia(),
     val assignedTo: String? = null,
-    val repeatsMonthly: Boolean = false,
+    val recurring: Boolean = false,
+    val frequency: Frequency = Frequency.MONTHLY,
+    val everyDays: String = "",
+    val notes: String = "",
+    val payTo: String = "",
     val submitting: Boolean = false,
     val saved: Boolean = false,
     val error: FormError? = null,
@@ -36,6 +40,7 @@ data class BillForm(
 sealed interface FormError {
     data object MissingName : FormError
     data object BadAmount : FormError
+    data object BadDays : FormError
     data object NoConnection : FormError
     data class FromServer(val message: String) : FormError
 }
@@ -80,7 +85,11 @@ class BillFormViewModel @Inject constructor(
                             amount = paiseToInput(bill.amountPaise),
                             dueDate = bill.dueDate,
                             assignedTo = bill.assignedTo?.id,
-                            repeatsMonthly = bill.repeatsMonthly,
+                            recurring = Frequency.of(bill.frequency) != null,
+                            frequency = Frequency.of(bill.frequency) ?: Frequency.MONTHLY,
+                            everyDays = bill.everyDays.takeIf { it > 0 }?.toString().orEmpty(),
+                            notes = bill.notes,
+                            payTo = bill.payTo,
                         )
                     }
                     LoadState.Ready((people as ApiResult.Success).value.members)
@@ -91,22 +100,32 @@ class BillFormViewModel @Inject constructor(
 
     fun edit(change: BillForm.() -> BillForm) = _form.update { it.change().copy(error = null) }
 
-    /** [typeName] is used when no name was typed. */
-    fun submit(typeName: String) {
+    fun submit() {
         val current = _form.value
         if (current.submitting) return
         val amount = parseRupees(current.amount)
-        if (amount == null) {
-            _form.update { it.copy(error = FormError.BadAmount) }
+        val custom = current.recurring && current.frequency == Frequency.CUSTOM
+        val days = if (custom) current.everyDays.toIntOrNull() ?: 0 else 0
+        val problem = when {
+            current.name.isBlank() -> FormError.MissingName
+            amount == null -> FormError.BadAmount
+            custom && days !in 1..365 -> FormError.BadDays
+            else -> null
+        }
+        if (problem != null || amount == null) {
+            _form.update { it.copy(error = problem) }
             return
         }
         val body = BillBody(
             type = current.type.code,
-            name = current.name.trim().ifEmpty { typeName },
+            name = current.name.trim(),
             amountPaise = amount,
             dueDate = current.dueDate,
             assignedTo = current.assignedTo,
-            repeatsMonthly = current.repeatsMonthly,
+            frequency = if (current.recurring) current.frequency.code else "once",
+            everyDays = days,
+            notes = current.notes.trim(),
+            payTo = current.payTo.trim(),
             requestId = requestId.takeIf { billId == null },
         )
         _form.update { it.copy(submitting = true, error = null) }

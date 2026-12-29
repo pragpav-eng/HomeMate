@@ -25,6 +25,9 @@ data class PayData(val bill: Bill, val members: List<Member>)
 data class PayForm(
     val paidBy: String = "",
     val paidOn: String = todayInIndia(),
+    val method: PaymentMethod = PaymentMethod.UPI,
+    /** A receipt photo, base64. */
+    val receipt: String? = null,
     val split: Boolean = false,
     val sharers: Set<String> = emptySet(),
     val submitting: Boolean = false,
@@ -93,6 +96,8 @@ class PayBillViewModel @Inject constructor(
                     paidBy = current.paidBy,
                     paidOn = current.paidOn,
                     splitBetween = if (current.split) current.sharers.toList() else emptyList(),
+                    method = current.method.code,
+                    receipt = current.receipt,
                 ),
             )
             _form.update {

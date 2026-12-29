@@ -1,9 +1,11 @@
 package com.homemate.app.feature.bills.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -13,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -27,6 +30,7 @@ import com.homemate.app.core.ui.DropdownField
 import com.homemate.app.core.ui.ErrorState
 import com.homemate.app.core.ui.Loadable
 import com.homemate.app.core.ui.PrimaryButton
+import com.homemate.app.feature.family.data.Member
 
 @Composable
 fun BillFormScreen(onBack: () -> Unit, viewModel: BillFormViewModel = hiltViewModel()) {
@@ -37,9 +41,17 @@ fun BillFormScreen(onBack: () -> Unit, viewModel: BillFormViewModel = hiltViewMo
     val title = if (viewModel.billId == null) R.string.title_add_bill else R.string.title_edit_bill
     AppScreen(stringResource(title), onBack = onBack) {
         Loadable(members, viewModel::load) { people ->
-            val typeName = stringResource(form.type.label)
-            val submit = { viewModel.submit(typeName) }
-
+            Image(
+                painterResource(R.drawable.ill_bill),
+                contentDescription = null,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 96.dp),
+            )
+            Input(
+                value = form.name,
+                label = R.string.label_bill_name,
+                hint = R.string.hint_bill_name,
+                onChange = { viewModel.edit { copy(name = it.take(40)) } },
+            )
             DropdownField(
                 label = stringResource(R.string.label_bill_type),
                 selected = form.type,
@@ -47,67 +59,128 @@ fun BillFormScreen(onBack: () -> Unit, viewModel: BillFormViewModel = hiltViewMo
                 text = { stringResource(it.label) },
                 onSelect = { viewModel.edit { copy(type = it) } },
             )
-            OutlinedTextField(
-                value = form.name,
-                onValueChange = { viewModel.edit { copy(name = it.take(40)) } },
-                label = { Text(stringResource(R.string.label_bill_name)) },
-                placeholder = { Text(typeName) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
+            Input(
                 value = form.amount,
-                onValueChange = { viewModel.edit { copy(amount = it.take(11)) } },
-                label = { Text(stringResource(R.string.label_amount)) },
-                prefix = { Text("₹ ") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth(),
+                label = R.string.label_amount_required,
+                hint = R.string.hint_amount,
+                keyboard = KeyboardType.Decimal,
+                onChange = { viewModel.edit { copy(amount = it.take(11)) } },
             )
             DateField(
-                label = stringResource(R.string.label_due_date),
+                label = stringResource(R.string.label_due_date_required),
                 date = form.dueDate,
                 onSelect = { viewModel.edit { copy(dueDate = it) } },
             )
-            DropdownField(
-                label = stringResource(R.string.label_assigned),
-                selected = people.find { it.id == form.assignedTo },
-                options = listOf(null) + people,
-                text = { member ->
-                    member?.let { personName(it.name, it.relation) }
-                        ?: stringResource(R.string.nobody)
-                },
-                onSelect = { viewModel.edit { copy(assignedTo = it?.id) } },
+            Recurrence(form, viewModel)
+            Assignee(people, form.assignedTo) { viewModel.edit { copy(assignedTo = it) } }
+            Input(
+                value = form.payTo,
+                label = R.string.label_pay_to_optional,
+                hint = R.string.hint_pay_to,
+                keyboard = KeyboardType.Email,
+                onChange = { viewModel.edit { copy(payTo = it.take(200)) } },
             )
-            ListItem(
-                modifier = Modifier
-                    .heightIn(min = 56.dp)
-                    .toggleable(
-                        value = form.repeatsMonthly,
-                        role = Role.Switch,
-                        onValueChange = { viewModel.edit { copy(repeatsMonthly = it) } },
-                    ),
-                headlineContent = { Text(stringResource(R.string.label_repeat)) },
-                supportingContent = { Text(stringResource(R.string.repeat_hint)) },
-                trailingContent = { Switch(checked = form.repeatsMonthly, onCheckedChange = null) },
+            Input(
+                value = form.notes,
+                label = R.string.label_notes_optional,
+                hint = R.string.hint_notes,
+                onChange = { viewModel.edit { copy(notes = it.take(200)) } },
+                singleLine = false,
             )
 
             when (val error = form.error) {
                 null -> Unit
-                FormError.NoConnection ->
-                    ErrorState(stringResource(R.string.error_no_connection), onRetry = submit)
-                else -> Text(
-                    when (error) {
-                        FormError.MissingName -> stringResource(R.string.error_bill_name)
-                        FormError.BadAmount -> stringResource(R.string.error_amount)
-                        is FormError.FromServer -> error.message
-                        FormError.NoConnection -> ""
-                    },
-                    color = MaterialTheme.colorScheme.error,
+                FormError.NoConnection -> ErrorState(
+                    stringResource(R.string.error_no_connection),
+                    onRetry = viewModel::submit,
                 )
+                else -> Text(error.text(), color = MaterialTheme.colorScheme.error)
             }
-            PrimaryButton(stringResource(R.string.action_save), submit, busy = form.submitting)
+            PrimaryButton(
+                stringResource(R.string.action_save_bill),
+                viewModel::submit,
+                busy = form.submitting,
+            )
         }
     }
+}
+
+@Composable
+private fun Recurrence(form: BillForm, viewModel: BillFormViewModel) {
+    ListItem(
+        modifier = Modifier.toggleable(
+            value = form.recurring,
+            role = Role.Switch,
+            onValueChange = { viewModel.edit { copy(recurring = it) } },
+        ),
+        headlineContent = { Text(stringResource(R.string.label_recurring)) },
+        supportingContent = { Text(stringResource(R.string.repeat_hint)) },
+        trailingContent = { Switch(checked = form.recurring, onCheckedChange = null) },
+    )
+    if (!form.recurring) return
+    DropdownField(
+        label = stringResource(R.string.label_frequency),
+        selected = form.frequency,
+        options = Frequency.entries,
+        text = { stringResource(it.label) },
+        onSelect = { viewModel.edit { copy(frequency = it) } },
+    )
+    if (form.frequency == Frequency.CUSTOM) {
+        Input(
+            value = form.everyDays,
+            label = R.string.label_every_days,
+            hint = R.string.hint_every_days,
+            keyboard = KeyboardType.Number,
+            onChange = { viewModel.edit { copy(everyDays = it.filter(Char::isDigit).take(3)) } },
+        )
+    }
+}
+
+@Composable
+private fun Assignee(people: List<Member>, selected: String?, onSelect: (String?) -> Unit) {
+    DropdownField(
+        label = stringResource(R.string.label_assigned),
+        selected = people.find { it.id == selected },
+        options = listOf(null) + people,
+        text = { member ->
+            member?.let { personName(it.name, it.relation) } ?: stringResource(R.string.nobody)
+        },
+        onSelect = { onSelect(it?.id) },
+    )
+}
+
+@Composable
+private fun Input(
+    value: String,
+    label: Int,
+    hint: Int,
+    onChange: (String) -> Unit,
+    keyboard: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(stringResource(label)) },
+        placeholder = { Text(stringResource(hint)) },
+        singleLine = singleLine,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboard,
+            capitalization = if (keyboard == KeyboardType.Text) {
+                KeyboardCapitalization.Sentences
+            } else {
+                KeyboardCapitalization.None
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun FormError.text(): String = when (this) {
+    FormError.MissingName -> stringResource(R.string.error_bill_name)
+    FormError.BadAmount -> stringResource(R.string.error_amount)
+    FormError.BadDays -> stringResource(R.string.error_days)
+    FormError.NoConnection -> stringResource(R.string.error_no_connection)
+    is FormError.FromServer -> message
 }

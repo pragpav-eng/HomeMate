@@ -1,6 +1,13 @@
 package com.homemate.app.feature.family.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homemate.app.R
 import com.homemate.app.core.ui.AppScreen
 import com.homemate.app.core.ui.ConfirmDialog
+import com.homemate.app.core.ui.SoftCard
 import com.homemate.app.feature.auth.ui.Relation
 import com.homemate.app.feature.family.data.Member
 
@@ -59,6 +67,7 @@ fun MembersScreen(onBack: () -> Unit, viewModel: FamilyViewModel = hiltViewModel
 
     AppScreen(stringResource(R.string.title_members), onBack = onBack, snackbar = snackbar) {
         FamilyContent(viewModel) { members ->
+            JoinRequests(viewModel)
             val iAmAdmin = members.any { it.you && it.admin }
             members.forEach { member ->
                 MemberRow(
@@ -79,6 +88,46 @@ fun MembersScreen(onBack: () -> Unit, viewModel: FamilyViewModel = hiltViewModel
             onConfirm = { viewModel.perform(member, action) },
             onDismiss = { pending = null },
         )
+    }
+}
+
+/** Only admins are sent any, so only they see this. */
+@Composable
+private fun JoinRequests(viewModel: FamilyViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val error by viewModel.requestError.collectAsStateWithLifecycle()
+    val requests = (state as? FamilyState.Loaded)?.requests.orEmpty()
+
+    error?.let {
+        Text(
+            it.ifEmpty { stringResource(R.string.error_no_connection) },
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    requests.forEach { request ->
+        val relation = stringResource(
+            (Relation.entries.find { it.code == request.relation } ?: Relation.OTHER).label,
+        )
+        val name = request.name.ifEmpty { relation }
+        SoftCard {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    stringResource(R.string.wants_to_join, name),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(stringResource(R.string.joins_as, relation))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.answer(request, accept = true) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.action_accept)) }
+                    OutlinedButton(
+                        onClick = { viewModel.answer(request, accept = false) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.action_decline)) }
+                }
+            }
+        }
     }
 }
 

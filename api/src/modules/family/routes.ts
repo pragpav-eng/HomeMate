@@ -3,7 +3,13 @@ import type { FastifyInstance } from 'fastify';
 import { parse } from '../../lib/validate.js';
 import { currentMember } from '../auth/member.js';
 import type { Tokens } from '../auth/tokens.js';
-import { createFamilySchema, joinFamilySchema, refreshSchema, resetPinSchema } from './schema.js';
+import {
+  createFamilySchema,
+  joinFamilySchema,
+  joinStatusSchema,
+  refreshSchema,
+  resetPinSchema,
+} from './schema.js';
 import { createFamilyService } from './service.js';
 
 export async function familyRoutes(app: FastifyInstance, options: { tokens: Tokens }) {
@@ -18,8 +24,16 @@ export async function familyRoutes(app: FastifyInstance, options: { tokens: Toke
     return reply.status(201).send(result);
   });
 
-  app.post('/families/join', async (request) =>
-    families.join(parse(joinFamilySchema, request.body)),
+  app.post('/families/join', async (request, reply) => {
+    const result = await families.join(parse(joinFamilySchema, request.body));
+    return reply.status('pending' in result ? 202 : 200).send(result);
+  });
+
+  // Waiting phones ask often, so this has a higher limit.
+  app.post(
+    '/families/join/status',
+    { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } },
+    async (request) => families.joinStatus(parse(joinStatusSchema, request.body).requestToken),
   );
 
   app.post('/families/reset-pin', async (request) =>
@@ -31,7 +45,7 @@ export async function familyRoutes(app: FastifyInstance, options: { tokens: Toke
   );
 
   app.post('/auth/logout', async (request, reply) => {
-    await tokens.revoke(parse(refreshSchema, request.body).refreshToken);
+    await families.logOut(parse(refreshSchema, request.body).refreshToken);
     return reply.status(204).send();
   });
 

@@ -34,6 +34,14 @@ const family = (token: string) =>
 const people = async (token: string) =>
   (await family(token)).json().members.map((m: { name: string }) => m.name);
 
+/** Joins and, for a new person, is accepted by an admin. */
+const joinAccepted = async (changes: object = {}) => {
+  const first = await join(changes);
+  if (first.statusCode !== 202) return first;
+  await Membership.updateMany({ status: 'pending' }, { status: 'active' });
+  return join(changes);
+};
+
 describe('create a family', () => {
   it('makes the creator admin and stores no plain PIN or code', async () => {
     const body = await create();
@@ -57,9 +65,9 @@ describe('create a family', () => {
 });
 
 describe('join a family', () => {
-  it('adds a new person, and signs the same person in without duplicating', async () => {
+  it('adds a new person once, and signs the same person in again', async () => {
     const dad = await create();
-    expect((await join({ relation: 'mamma', name: 'Asha' })).statusCode).toBe(200);
+    expect((await joinAccepted({ relation: 'mamma', name: 'Asha' })).statusCode).toBe(200);
     expect((await join({ relation: 'mamma', name: 'asha' })).statusCode).toBe(200);
     expect((await join({ relation: 'mamma', name: '' })).statusCode).toBe(200);
     expect(await people(dad.accessToken)).toEqual(['Ravi', 'Asha']);
@@ -67,8 +75,8 @@ describe('join a family', () => {
 
   it('keeps two sons apart and asks for a name when unsure', async () => {
     await create();
-    await join({ relation: 'son', name: 'Arjun' });
-    await join({ relation: 'son', name: 'Kabir' });
+    await joinAccepted({ relation: 'son', name: 'Arjun' });
+    await joinAccepted({ relation: 'son', name: 'Kabir' });
     expect((await join({ relation: 'son', name: '' })).json().error.code).toBe('NAME_NEEDED');
   });
 
@@ -139,7 +147,7 @@ describe('forgotten family PIN', () => {
 
   it('sets a new PIN once per code and signs everyone else out', async () => {
     const first = await create();
-    const mum = (await join({ relation: 'mamma', name: 'Asha' })).json();
+    const mum = (await joinAccepted({ relation: 'mamma', name: 'Asha' })).json();
     const response = await reset(first.recoveryCode.toLowerCase());
     expect(response.statusCode).toBe(200);
     expect((await join({ pin: '739164' })).statusCode).toBe(200);
@@ -153,5 +161,92 @@ describe('forgotten family PIN', () => {
     const first = await create();
     for (let i = 0; i < 5; i += 1) await reset('AAAA-AAAA-AAAA');
     expect((await reset(first.recoveryCode)).statusCode).toBe(429);
+  });
+});
+
+describe('asking to join', () => {
+  const asha = { relation: 'mamma', name: 'Asha' };
+  const status = (requestToken: string) => post('/families/join/status', { requestToken });
+  const answer = (token: string, id: string, verb: 'approve' | 'decline') =>
+    app.inject({
+      method: 'POST',
+      url: `/join-requests/${id}/${verb}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+  const requests = async (token: string) => (await family(token)).json().requests;
+
+  it('gives no access until an admin accepts, then signs in once', async () => {
+    const dad = await create();
+    const asked = await join(asha);
+    expect(asked.statusCode).toBe(202);
+    const { requestToken } = asked.json();
+    expect(asked.json().accessToken).toBeUndefined();
+    expect((await family(requestToken)).statusCode).toBe(401);
+    expect((await status(requestToken)).json()).toEqual({ status: 'pending' });
+    expect(await people(dad.accessToken)).toEqual(['Ravi']);
+
+    const [waiting] = await requests(dad.accessToken);
+    expect(waiting).toMatchObject(asha);
+    expect((await answer(dad.accessToken, waiting.id, 'approve')).statusCode).toBe(204);
+
+    const accepted = (await status(requestToken)).json();
+    expect(accepted.status).toBe('accepted');
+    expect(await people(accepted.session.accessToken)).toEqual(['Ravi', 'Asha']);
+    // The waiting request is spent, and is not a sign-in by itself.
+    expect((await status(requestToken)).statusCode).toBe(401);
+    expect((await family(requestToken)).statusCode).toBe(401);
+    expect(await requests(dad.accessToken)).toEqual([]);
+  });
+
+  it('turns a declined person away, but lets them ask again', async () => {
+    const dad = await create();
+    const { requestToken } = (await join(asha)).json();
+    const [waiting] = await requests(dad.accessToken);
+    await answer(dad.accessToken, waiting.id, 'decline');
+
+    expect((await status(requestToken)).json()).toEqual({ status: 'declined' });
+    expect((await join(asha)).statusCode).toBe(202);
+    expect(await requests(dad.accessToken)).toHaveLength(1);
+  });
+
+  it('lets only an admin of that family answer', async () => {
+    const dad = await create();
+    const rao = await create({ ...sharma, familyName: 'Rao Family' });
+    const son = (await joinAccepted({ relation: 'son', name: 'Arjun' })).json();
+    await join(asha);
+    const [waiting] = await requests(dad.accessToken);
+
+    expect(await requests(son.accessToken)).toEqual([]);
+    expect(await requests(rao.accessToken)).toEqual([]);
+    expect((await answer(son.accessToken, waiting.id, 'approve')).statusCode).toBe(403);
+    expect((await answer(rao.accessToken, waiting.id, 'approve')).statusCode).toBe(404);
+    expect((await Membership.findById(waiting.id))!.status).toBe('pending');
+  });
+
+  it('limits how many can be waiting', async () => {
+    await create();
+    for (let i = 0; i < 10; i += 1) await join({ relation: 'other', name: `Guest ${i}` });
+    const extra = await join({ relation: 'other', name: 'One more' });
+    expect(extra.json().error.code).toBe('TOO_MANY_REQUESTS');
+  });
+});
+
+describe('logging out as admin', () => {
+  const logout = (refreshToken: string) => post('/auth/logout', { refreshToken });
+
+  it('is allowed when alone, and refused until there is another admin', async () => {
+    const dad = await create();
+    const mum = (await joinAccepted({ relation: 'mamma', name: 'Asha' })).json();
+
+    const refused = await logout(dad.refreshToken);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.code).toBe('LAST_ADMIN');
+    // Still signed in.
+    expect((await post('/auth/refresh', { refreshToken: dad.refreshToken })).statusCode).toBe(200);
+    expect((await logout(mum.refreshToken)).statusCode).toBe(204);
+
+    await Membership.updateOne({ relation: 'mamma' }, { role: 'admin' });
+    const again = (await join({ name: 'Ravi' })).json();
+    expect((await logout(again.refreshToken)).statusCode).toBe(204);
   });
 });

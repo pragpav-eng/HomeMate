@@ -55,6 +55,33 @@ async function findMember(actor: CurrentMember, id: string, session: ClientSessi
 
 export function createMemberService(tokens: Tokens) {
   return {
+    /** Lets a waiting person in, or turns them away. */
+    async answerRequest(actor: CurrentMember, id: string, accept: boolean) {
+      await changeMembers(actor, async (session) => {
+        if (!isValidObjectId(id)) throw notFound();
+        const member = await Membership.findOne({
+          _id: id,
+          homeId: actor.homeId,
+          status: 'pending',
+        }).session(session);
+        if (!member) throw notFound();
+        member.status = accept ? 'active' : 'declined';
+        member.awaitingSignIn = accept;
+        await member.save({ session });
+        if (!accept) return;
+        await recordActivity(
+          {
+            homeId: actor.homeId,
+            actorId: member._id,
+            action: 'member.joined',
+            entityType: 'member',
+            entityId: member._id,
+          },
+          session,
+        );
+      });
+    },
+
     async setRole(actor: CurrentMember, id: string, role: 'admin' | 'member') {
       await changeMembers(actor, async (session) => {
         const member = await findMember(actor, id, session);

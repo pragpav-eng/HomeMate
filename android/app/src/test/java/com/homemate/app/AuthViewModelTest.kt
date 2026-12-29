@@ -30,6 +30,7 @@ class AuthViewModelTest {
         override suspend fun createFamily(request: CreateOrJoinRequest) = answer()
         override suspend fun joinFamily(request: CreateOrJoinRequest) = answer()
         override suspend fun resetPin(request: ResetPinRequest) = answer()
+        override suspend fun checkJoin() = answer()
 
         private fun answer() = result.also { calls++ }
     }

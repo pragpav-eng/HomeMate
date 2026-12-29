@@ -29,4 +29,5 @@ export const resetPinSchema = z.object({
   recoveryCode: z.string().min(1, 'Enter your recovery code').max(40),
   newPin,
 });
+export const joinStatusSchema = z.object({ requestToken: z.string().min(1).max(500) });
 export const refreshSchema = z.object({ refreshToken: z.string().min(1).max(200) });

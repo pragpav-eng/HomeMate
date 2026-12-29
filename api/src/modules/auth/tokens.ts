@@ -4,6 +4,7 @@ import { AppError } from '../../lib/errors.js';
 import { Session } from './model.js';
 
 const ACCESS_TTL = '15m';
+const JOIN_TTL = '7d';
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** A phone on a weak network may miss the reply and send the old token again. */
 const RETRY_GRACE_MS = 30_000;
@@ -18,6 +19,8 @@ const expired = () => new AppError(401, 'SESSION_EXPIRED', 'Please log in again'
 
 export function createTokens(secret: string) {
   const key = new TextEncoder().encode(secret);
+  // A different key, so a waiting request can never be used as a sign-in.
+  const joinKey = new TextEncoder().encode(`${secret}:join-request`);
 
   async function issue(memberId: string, familyId: string = randomUUID()): Promise<TokenPair> {
     const refreshToken = randomBytes(32).toString('base64url');
@@ -42,6 +45,34 @@ export function createTokens(secret: string) {
 
   return {
     issue,
+
+    issueJoinRequest(memberId: string): Promise<string> {
+      return new SignJWT({})
+        .setProtectedHeader({ alg: 'HS256' })
+        .setSubject(memberId)
+        .setIssuedAt()
+        .setExpirationTime(JOIN_TTL)
+        .sign(joinKey);
+    },
+
+    async verifyJoinRequest(token: string): Promise<string> {
+      try {
+        const { payload } = await jwtVerify(token, joinKey, { algorithms: ['HS256'] });
+        if (payload.sub) return payload.sub;
+      } catch {
+        // fall through to the same error for every bad token
+      }
+      throw expired();
+    },
+
+    /** Whose sign-in this is, while it is still usable. */
+    async memberOf(refreshToken: string): Promise<string | null> {
+      const session = await Session.findOne({
+        tokenHash: sha256(refreshToken),
+        revokedAt: null,
+      });
+      return session ? String(session.memberId) : null;
+    },
 
     async rotate(refreshToken: string): Promise<TokenPair> {
       const tokenHash = sha256(refreshToken);

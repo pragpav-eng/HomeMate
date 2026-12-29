@@ -38,7 +38,12 @@ interface Person {
 
 async function signIn(url: string, familyName: string, relation: string): Promise<Person> {
   const payload = { familyName, relation, pin: '482915' };
-  const body = (await app.inject({ method: 'POST', url, payload })).json();
+  let body = (await app.inject({ method: 'POST', url, payload })).json();
+  if (body.pending) {
+    // An admin accepts, then the same details sign straight in.
+    await Membership.updateMany({ status: 'pending' }, { status: 'active' });
+    body = (await app.inject({ method: 'POST', url, payload })).json();
+  }
   const members = (await list(body.accessToken)).json().members;
   return { ...body, id: members.find((m: { you: boolean }) => m.you).id };
 }

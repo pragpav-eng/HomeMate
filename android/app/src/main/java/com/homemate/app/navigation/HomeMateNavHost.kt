@@ -1,6 +1,8 @@
 package com.homemate.app.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -8,6 +10,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.homemate.app.feature.auth.ui.AuthMode
+import com.homemate.app.feature.auth.ui.WaitingScreen
+import com.homemate.app.feature.notifications.Reminders
 import com.homemate.app.feature.auth.ui.AuthScreen
 import com.homemate.app.feature.auth.ui.RecoveryCodeScreen
 import com.homemate.app.feature.auth.ui.SessionViewModel
@@ -35,11 +39,26 @@ fun HomeMateNavHost(viewModel: SessionViewModel = hiltViewModel()) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val current = session
     val recoveryCode = current?.recoveryCode
+    val pending by viewModel.pending.collectAsStateWithLifecycle()
+    val logOutProblem by viewModel.logOutProblem.collectAsStateWithLifecycle()
+
+    // Background checks run only while there is something to check.
+    val context = LocalContext.current
+    val active = current != null || pending != null
+    LaunchedEffect(active) {
+        if (active) Reminders.start(context) else Reminders.stop(context)
+    }
 
     when {
-        current == null -> SignedOutNavHost()
+        current == null -> pending?.let { WaitingScreen(it, viewModel::cancelJoin) }
+            ?: SignedOutNavHost()
         recoveryCode != null -> RecoveryCodeScreen(recoveryCode, viewModel::recoveryCodeSaved)
-        else -> MainScreen(current.familyName, viewModel::logOut)
+        else -> MainScreen(
+            current.familyName,
+            viewModel::logOut,
+            logOutProblem,
+            viewModel::logOutProblemShown,
+        )
     }
 }
 

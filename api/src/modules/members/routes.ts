@@ -11,6 +11,17 @@ export function memberRoutes(app: FastifyInstance, options: { tokens: Tokens }) 
   const { tokens } = options;
   const members = createMemberService(tokens);
 
+  for (const [verb, accept] of [
+    ['approve', true],
+    ['decline', false],
+  ] as const) {
+    app.post<{ Params: { id: string } }>(`/join-requests/:id/${verb}`, async (request, reply) => {
+      const actor = await currentMember(request, tokens);
+      await members.answerRequest(actor, request.params.id, accept);
+      return reply.status(204).send();
+    });
+  }
+
   app.put<{ Params: { id: string } }>('/members/:id/role', async (request, reply) => {
     const actor = await currentMember(request, tokens);
     await members.setRole(actor, request.params.id, parse(roleSchema, request.body).role);

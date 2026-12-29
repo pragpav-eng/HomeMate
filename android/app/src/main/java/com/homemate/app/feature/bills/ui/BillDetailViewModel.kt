@@ -23,6 +23,8 @@ data class DetailActions(
     val settledWarning: String? = null,
     /** Empty means there was no connection. */
     val error: String? = null,
+    /** A receipt photo (base64) being shown. */
+    val receipt: String? = null,
 )
 
 @HiltViewModel
@@ -48,6 +50,21 @@ class BillDetailViewModel @Inject constructor(
 
     fun undoPayment(confirm: Boolean = false) =
         act({ repository.undoPayment(billId, confirm) }) { refresh() }
+
+    fun showReceipt(paymentId: String) {
+        viewModelScope.launch {
+            val result = repository.receipt(paymentId)
+            _actions.update {
+                when (result) {
+                    is ApiResult.Success -> it.copy(receipt = result.value, error = null)
+                    is ApiResult.Rejected -> it.copy(error = result.message)
+                    ApiResult.NoConnection -> it.copy(error = "")
+                }
+            }
+        }
+    }
+
+    fun closeReceipt() = _actions.update { it.copy(receipt = null) }
 
     fun dismissWarning() = _actions.update { it.copy(settledWarning = null) }
 

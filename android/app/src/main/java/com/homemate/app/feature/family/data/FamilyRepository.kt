@@ -14,6 +14,7 @@ import retrofit2.Retrofit
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import javax.inject.Inject
@@ -27,15 +28,30 @@ data class Member(
     val you: Boolean,
 )
 
+/** Someone waiting for an admin to accept them. */
+@Serializable
+data class JoinRequest(val id: String, val relation: String, val name: String)
+
 @Serializable
 data class FamilyName(val name: String)
 
 @Serializable
-data class Family(val family: FamilyName, val members: List<Member>)
+data class Family(
+    val family: FamilyName,
+    val members: List<Member>,
+    /** Empty unless you are an admin. */
+    val requests: List<JoinRequest> = emptyList(),
+)
 
 interface FamilyApi {
     @GET("family")
     suspend fun family(): Family
+
+    @POST("join-requests/{id}/approve")
+    suspend fun approve(@Path("id") id: String): Response<Unit>
+
+    @POST("join-requests/{id}/decline")
+    suspend fun decline(@Path("id") id: String): Response<Unit>
 
     @PUT("members/{id}/role")
     suspend fun setRole(@Path("id") id: String, @Body body: RoleRequest): Response<Unit>
@@ -51,6 +67,7 @@ interface FamilyRepository {
     suspend fun family(): ApiResult<Family>
     suspend fun setAdmin(memberId: String, admin: Boolean): ApiResult<Unit>
     suspend fun remove(memberId: String): ApiResult<Unit>
+    suspend fun answer(requestId: String, accept: Boolean): ApiResult<Unit>
 }
 
 class RemoteFamilyRepository @Inject constructor(
@@ -63,6 +80,10 @@ class RemoteFamilyRepository @Inject constructor(
     }
 
     override suspend fun remove(memberId: String) = apiCall { api.remove(memberId).orThrow() }
+
+    override suspend fun answer(requestId: String, accept: Boolean) = apiCall {
+        if (accept) api.approve(requestId).orThrow() else api.decline(requestId).orThrow()
+    }
 }
 
 @Module

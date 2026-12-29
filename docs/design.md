@@ -21,19 +21,24 @@ quantities: integer thousandths.
     sessions     memberId, tokenHash, familyId (token chain), expiresAt, revokedAt, rotatedAt
     homes        name, nameKey (unique), pinHash, recoveryCodeHash, attempt counters and locks
     memberships  homeId, relation, name, nameKey, role (admin|member),
-                 status (active|left|removed); unique on homeId + relation + nameKey
+                 status (active|left|removed|pending|declined),
+                 awaitingSignIn; unique on homeId + relation + nameKey
     bills        homeId, type, name, amountPaise, dueDate, assignedTo,
-                 status (unpaid|paid), repeatsMonthly, seriesId, period, dueDay,
-                 paidOn, deletedAt
-    billPayments homeId, billId, amountPaise, paidOn, paidBy, recordedBy, voidedAt
+                 status (unpaid|paid), frequency (once|weekly|monthly|yearly|custom),
+                 everyDays, notes, payTo, seriesId, period, dueDay, paidOn, deletedAt
+    billPayments homeId, billId, amountPaise, paidOn, paidBy, recordedBy, method
+                 (upi|cash|bank), hasReceipt, voidedAt
+    receipts     homeId, paymentId, image (small JPEG)
     expenses     homeId, category, note, amountPaise, paidBy, date, splitType,
                  shares [{membershipId, amountPaise}], billId, purchaseId,
                  recordedBy, deletedAt
     settlements  homeId, fromMember, toMember, amountPaise, date, recordedBy,
                  status (active|rejected), rejectedBy, rejectedAt
-    groceryItems homeId, name, unit, quantity, lowThreshold, onShoppingList,
-                 listQuantity, deletedAt
-    purchases    homeId, itemId, quantity, pricePaise, date, purchasedBy, expenseId
+    groceryItems homeId, name, nameKey (unique per home while not deleted), category,
+                 quantity, unit, minimum, pricePaise (estimate), brand, notes, listId,
+                 listQuantity, createdBy, deletedAt
+    purchases    homeId, itemId, listId (unique per home), name, unit, quantity,
+                 pricePaise, date, boughtBy, recordedBy
     activityLog  homeId, actor, action, entityType, entityId, details
 
 Money records reference memberships. Overdue, low stock and balances
@@ -54,6 +59,14 @@ Later phases (not built): `splitType: custom`; `staff`, `attendance`,
 - **Monthly bills:** one bill per series per month (unique on `homeId, seriesId,
   period`), so pay → undo → pay never duplicates. `dueDay` keeps the original
   day: a bill on the 31st falls on the last day of shorter months, then the 31st again.
+- **Repeats:** the same no-duplicate rule covers weekly, yearly and every-N-days
+  bills; for those the slot is the due date.
+- **Paying:** HomeMate never moves money. "Pay now" opens a UPI app or a saved
+  https link, showing the address to check first; the payment is then recorded and
+  confirmed by the user.
+- **Bill status:** overdue, due today, pending (due within 7 days), upcoming,
+  paid. The "Pending" filter is every unpaid bill; the "Pending" total is what is
+  due by the end of this month.
 - **Bills:** only the creator or an admin can edit or delete one; only the person
   who recorded a payment or an admin can undo it. A paid bill must be undone before
   it can be changed or deleted. Deleting an upcoming monthly bill stops the series.
@@ -63,8 +76,11 @@ Later phases (not built): `splitType: custom`; `staff`, `attendance`,
 - **Forgotten PIN:** one-time recovery code shown when the family is created.
 - **Mark paid** offers to split the bill (linked expense). Month total = all
   expenses + paid bills that were not split.
-- **Groceries:** a purchase can optionally add an expense (off by default);
-  +/- buttons record use.
+- **Groceries:** out of stock at zero, running low at or below the minimum.
+  Each shopping list entry is bought once (`listId`), so stock is never added
+  twice. Everyone can add, use and shop; only the adder or an admin edits or
+  deletes an item. The price paid is kept in history; linking it to an expense
+  comes with phase 3.
 - **Member leaves:** warned of balances; loses access at once; balances kept and
   shown as "Name (left)"; their unpaid bills become unassigned; the only admin
   must hand over first; a home closes when the last person leaves.
@@ -73,26 +89,40 @@ Later phases (not built): `splitType: custom`; `staff`, `attendance`,
 - **Roles:** everyone adds bills, expenses, groceries, marks paid and settles own
   balances. Only admins invite, reset codes, manage members, and edit or delete
   others' entries.
+- **Joining:** a new person is `pending`, with no access, until an admin accepts.
+  Their phone holds a 7-day request token that signs in once after approval. At
+  most 10 requests wait at a time. A recovery-code reset still adds directly.
+- **Admin logout:** refused while others are in the family and there is no other
+  admin.
+- **Reminders:** local, checked about every 15 minutes (WorkManager): bills due
+  tomorrow, today or overdue (8am to 10pm), join requests for admins, and the
+  answer for the person waiting. No push service yet.
+- **Theme:** same as the phone, light or dark, chosen in More.
 - **No invite codes:** people join with the family name and PIN. Anyone who knows
-  both can sign in as any member, including the admin (accepted for family use).
+  both can sign in as any *existing* member, including the admin, without
+  approval. Approval only covers new people (open issue).
 
 ## Screens and navigation
 Not signed in → "Does your family have an account?" → Join or Create.
-Otherwise bottom bar: Home, Expenses, Groceries,
-Bills, More (Members, Settings, Profile, Privacy, Delete account).
+Otherwise bottom bar: Home, Bills, Groceries,
+Expenses, More (Members, Maintenance, Settings, Profile, Notifications).
 Back from another tab goes Home. Unbuilt items stay hidden.
 
-## Build order (set 2026-12-29)
-1. Sign-in, family, members, admin and member roles (done)
-2. Bills: pending/paid, payment history, repeat monthly (done)
-3. Shared expenses: equal split, who owes whom, settle up
-4. Groceries: stock, low-stock limit, shopping list, mark purchased
-5. Dashboard, real data only: members; upcoming and overdue bills; pending rent;
-   this month's expenses; what I owe / am owed; low groceries; recent activity;
-   quick add for bill, expense, grocery
-6. Settings: profile, change PIN, Family ID, leave family, delete account,
-   privacy policy, logout
+## Build order (set 2026-12-29, latest brief)
+Bottom bar: Home, Bills, Groceries, Expenses, More. A tab appears when it works.
 
-Bottom bar: Home, Expenses, Groceries, Bills, More (Members, Settings). Tabs
-appear as they are built. Tasks, Maid and Maintenance stay hidden until Phase 2
-(maintenance is still a bill type).
+1. Navigation, dashboard, bills list, bill details, add and edit bill (built)
+2. Groceries: stock, low stock, shopping list, mark purchased (built)
+3. Expenses (with who owes whom and settle up), maintenance, members, activity
+4. Local reminders on each phone, polish, testing, error handling. Push
+   notifications (Firebase) may follow later.
+
+Home is the household dashboard: bill totals (month, paid, pending, overdue),
+upcoming bills, grocery counts (items, running low, out of stock), shopping list,
+recently added or bought items, and recent activity. All from real records.
+
+Also needed before release: settings, profile, change PIN, leave family, delete
+account, privacy policy.
+
+Cost splitting at "mark paid" is kept. Balances and settle-up screens are not
+built yet (phase 3).

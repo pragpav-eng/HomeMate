@@ -1,8 +1,11 @@
 package com.homemate.app
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.homemate.app.core.designsystem.HomeMateColors
+import com.homemate.app.core.designsystem.HomeMateDarkColors
+import com.homemate.app.core.designsystem.Tones
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,7 +18,22 @@ class ContrastTest {
     }
 
     @Test
-    fun themeTextIsReadable() = with(HomeMateColors) {
+    fun badgesAndIconsAreReadable() = Tones.all.forEach { tone ->
+        listOf(
+            tone.lightContent to tone.lightContainer,
+            tone.darkContent to tone.darkContainer,
+        ).forEach { (content, container) ->
+            val value = ratio(content, container)
+            assertTrue("$tone contrast is $value", value >= 4.5f)
+        }
+    }
+
+    @Test
+    fun themeTextIsReadable() = listOf(HomeMateColors, HomeMateDarkColors).forEach { colors ->
+        readable(colors)
+    }
+
+    private fun readable(colors: ColorScheme) = with(colors) {
         listOf(
             "primary" to (onPrimary to primary),
             "primaryContainer" to (onPrimaryContainer to primaryContainer),

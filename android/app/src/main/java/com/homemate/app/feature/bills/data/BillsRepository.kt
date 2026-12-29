@@ -32,13 +32,24 @@ data class Bill(
     val assignedTo: Person?,
     val status: String,
     val paidOn: String?,
-    val repeatsMonthly: Boolean,
-    val overdue: Boolean,
+    val frequency: String,
+    val everyDays: Int,
+    val notes: String,
+    val payTo: String,
+    val dueInDays: Int,
     val canEdit: Boolean,
 )
 
 @Serializable
-data class BillList(val upcoming: List<Bill>, val paid: List<Bill>)
+data class Totals(
+    val monthTotalPaise: Long,
+    val pendingPaise: Long,
+    val overduePaise: Long,
+    val paidThisMonthPaise: Long,
+)
+
+@Serializable
+data class BillList(val summary: Totals, val upcoming: List<Bill>, val paid: List<Bill>)
 
 @Serializable
 data class Payment(
@@ -48,6 +59,8 @@ data class Payment(
     val paidBy: Person?,
     val recordedBy: Person?,
     val undone: Boolean,
+    val method: String,
+    val hasReceipt: Boolean,
 )
 
 @Serializable
@@ -66,7 +79,10 @@ data class BillBody(
     val amountPaise: Long,
     val dueDate: String,
     val assignedTo: String?,
-    val repeatsMonthly: Boolean,
+    val frequency: String,
+    val everyDays: Int,
+    val notes: String,
+    val payTo: String,
     val requestId: String? = null,
 )
 
@@ -76,12 +92,21 @@ data class PayBody(
     val paidBy: String,
     val paidOn: String,
     val splitBetween: List<String>,
+    val method: String,
+    /** A JPEG photo, base64. */
+    val receipt: String? = null,
 )
 
 @Serializable
 data class UndoBody(val confirm: Boolean)
 
+@Serializable
+data class ReceiptDto(val image: String)
+
 interface BillsApi {
+    @GET("receipts/{id}")
+    suspend fun receipt(@Path("id") paymentId: String): ReceiptDto
+
     @GET("bills")
     suspend fun list(): BillList
 
@@ -106,6 +131,9 @@ interface BillsApi {
 
 interface BillsRepository {
     suspend fun list(): ApiResult<BillList>
+
+    /** The photo as base64. */
+    suspend fun receipt(paymentId: String): ApiResult<String>
     suspend fun detail(id: String): ApiResult<BillDetail>
 
     /** Adds a bill when [id] is null, otherwise changes it. */
@@ -117,6 +145,7 @@ interface BillsRepository {
 
 class RemoteBillsRepository @Inject constructor(private val api: BillsApi) : BillsRepository {
     override suspend fun list() = apiCall { api.list() }
+    override suspend fun receipt(paymentId: String) = apiCall { api.receipt(paymentId).image }
     override suspend fun detail(id: String) = apiCall { api.detail(id) }
 
     override suspend fun save(id: String?, body: BillBody): ApiResult<Unit> = apiCall {

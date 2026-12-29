@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homemate.app.core.network.ApiResult
 import com.homemate.app.feature.family.data.FamilyRepository
+import com.homemate.app.feature.family.data.JoinRequest
 import com.homemate.app.feature.family.data.Member
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +15,10 @@ import javax.inject.Inject
 
 sealed interface FamilyState {
     data object Loading : FamilyState
-    data class Loaded(val members: List<Member>) : FamilyState
+    data class Loaded(
+        val members: List<Member>,
+        val requests: List<JoinRequest> = emptyList(),
+    ) : FamilyState
     data object NoConnection : FamilyState
     data class Failed(val message: String) : FamilyState
 }
@@ -61,6 +65,23 @@ class FamilyViewModel @Inject constructor(
         }
     }
 
+    private val _requestError = MutableStateFlow<String?>(null)
+
+    /** Empty means there was no connection. */
+    val requestError: StateFlow<String?> = _requestError.asStateFlow()
+
+    fun answer(request: JoinRequest, accept: Boolean) {
+        _requestError.value = null
+        viewModelScope.launch {
+            _requestError.value = when (val result = repository.answer(request.id, accept)) {
+                is ApiResult.Success -> null
+                is ApiResult.Rejected -> result.message
+                ApiResult.NoConnection -> ""
+            }
+            refresh()
+        }
+    }
+
     fun failureShown() {
         _failure.value = null
     }
@@ -69,7 +90,8 @@ class FamilyViewModel @Inject constructor(
         // Keep showing the old list while refreshing it.
         if (_state.value !is FamilyState.Loaded) _state.value = FamilyState.Loading
         _state.value = when (val result = repository.family()) {
-            is ApiResult.Success -> FamilyState.Loaded(result.value.members)
+            is ApiResult.Success ->
+                FamilyState.Loaded(result.value.members, result.value.requests)
             is ApiResult.Rejected -> FamilyState.Failed(result.message)
             ApiResult.NoConnection -> FamilyState.NoConnection
         }
