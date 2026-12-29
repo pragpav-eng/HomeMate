@@ -1,0 +1,6 @@
+# Copy to local.properties (not committed). Android Studio fills in sdk.dir.
+sdk.dir=/Users/YOUR_NAME/Library/Android/sdk
+# Debug API address. The default works over USB after: adb reverse tcp:3000 tcp:3000
+API_BASE_URL=http://127.0.0.1:3000/
+# Required for release builds (must be https)
+# RELEASE_API_BASE_URL=https://your-api.example/

@@ -1,0 +1,26 @@
+# secrets
+.env
+.env.*
+!.env.example
+local.properties
+*.jks
+*.keystore
+keystore.properties
+
+# api
+node_modules/
+api/dist/
+api/.data/
+coverage/
+
+# android
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+captures/
+*.apk
+*.aab
+
+.DS_Store
