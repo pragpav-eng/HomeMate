@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { Activity } from '../src/modules/activity/model.js';
 import { Session } from '../src/modules/auth/model.js';
-import { Home, Membership } from '../src/modules/family/model.js';
+import { Home, Membership, SignInRequest } from '../src/modules/family/model.js';
 
 let database: MongoMemoryReplSet;
 let app: ReturnType<typeof buildApp>;
@@ -40,9 +40,15 @@ async function signIn(url: string, familyName: string, relation: string): Promis
   const payload = { familyName, relation, pin: '482915' };
   let body = (await app.inject({ method: 'POST', url, payload })).json();
   if (body.pending) {
-    // An admin accepts, then the same details sign straight in.
+    // An admin accepts, then the waiting phone picks up its sign-in.
     await Membership.updateMany({ status: 'pending' }, { status: 'active' });
-    body = (await app.inject({ method: 'POST', url, payload })).json();
+    await SignInRequest.updateMany({ status: 'pending' }, { status: 'approved' });
+    const answer = await app.inject({
+      method: 'POST',
+      url: '/families/join/status',
+      payload: { requestToken: body.requestToken },
+    });
+    body = answer.json().session;
   }
   const members = (await list(body.accessToken)).json().members;
   return { ...body, id: members.find((m: { you: boolean }) => m.you).id };

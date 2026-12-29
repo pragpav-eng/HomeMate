@@ -3,7 +3,11 @@ import { buildApp } from './app.js';
 import { loadEnv } from './config/env.js';
 
 const env = loadEnv();
-const app = buildApp({ jwtSecret: env.JWT_SECRET, logger: true });
+const app = buildApp({
+  jwtSecret: env.JWT_SECRET,
+  logger: true,
+  trustProxyHops: env.TRUST_PROXY_HOPS,
+});
 
 try {
   await mongoose.connect(env.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });

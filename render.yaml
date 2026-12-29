@@ -1,0 +1,27 @@
+# Render reads this to set up the server (New → Blueprint). No secrets belong here.
+services:
+  - type: web
+    name: homemate-api
+    runtime: node
+    plan: free
+    region: singapore
+    branch: dev
+    rootDir: api
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm run build
+    startCommand: pnpm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      # Asked for on screen when the Blueprint is created.
+      - key: MONGODB_URI
+        sync: false
+      # Render makes a random one.
+      - key: JWT_SECRET
+        generateValue: true

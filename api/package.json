@@ -2,6 +2,7 @@
   "name": "homemate-api",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.22.0",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -10,7 +11,7 @@
     "db": "bash scripts/dev-db.sh",
     "dev": "tsx watch --env-file=.env src/server.ts",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node --env-file=.env dist/server.js",
+    "start": "node --env-file-if-exists=.env dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run"

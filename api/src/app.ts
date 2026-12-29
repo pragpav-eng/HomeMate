@@ -8,8 +8,17 @@ import { homeRoutes } from './modules/home/routes.js';
 import { healthRoutes } from './modules/health/routes.js';
 import { registerErrorHandlers } from './plugins/errors.js';
 
-export function buildApp(options: { jwtSecret: string; logger?: boolean }): FastifyInstance {
-  const app = Fastify({ logger: options.logger ?? false });
+export function buildApp(options: {
+  jwtSecret: string;
+  logger?: boolean;
+  trustProxyHops?: number;
+}): FastifyInstance {
+  const hops = options.trustProxyHops ?? 0;
+  const app = Fastify({
+    logger: options.logger ?? false,
+    // Only the nearest proxies, so callers cannot pick their own address.
+    trustProxy: (_address, hop) => hop < hops,
+  });
   registerErrorHandlers(app);
   const tokens = createTokens(options.jwtSecret);
   app.register(healthRoutes);

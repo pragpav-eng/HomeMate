@@ -90,17 +90,22 @@ Later phases (not built): `splitType: custom`; `staff`, `attendance`,
   balances. Only admins invite, reset codes, manage members, and edit or delete
   others' entries.
 - **Joining:** a new person is `pending`, with no access, until an admin accepts.
-  Their phone holds a 7-day request token that signs in once after approval. At
-  most 10 requests wait at a time. A recovery-code reset still adds directly.
+  A member signing in again waits too, while any admin is signed in somewhere.
+  Each waiting phone has its own request and a 4-digit check code that the admin
+  compares; a newer request for the same person replaces the older one. The
+  request token lasts 7 days and signs in once after approval. At most 10 wait at
+  a time. A recovery-code reset still signs in directly.
 - **Admin logout:** refused while others are in the family and there is no other
   admin.
 - **Reminders:** local, checked about every 15 minutes (WorkManager): bills due
   tomorrow, today or overdue (8am to 10pm), join requests for admins, and the
   answer for the person waiting. No push service yet.
 - **Theme:** same as the phone, light or dark, chosen in More.
-- **No invite codes:** people join with the family name and PIN. Anyone who knows
-  both can sign in as any *existing* member, including the admin, without
-  approval. Approval only covers new people (open issue).
+- **No invite codes:** people join with the family name and PIN.
+- **Known limit:** when no admin is signed in anywhere, the name and PIN alone
+  sign in an existing member, so that an admin who logged out can get back in.
+  An admin who loses the phone or reinstalls, with no other admin, is still
+  counted as signed in for up to 30 days and needs the recovery code.
 
 ## Screens and navigation
 Not signed in → "Does your family have an account?" → Join or Create.

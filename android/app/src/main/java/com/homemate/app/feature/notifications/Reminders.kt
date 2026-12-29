@@ -155,7 +155,10 @@ class ReminderWorker(context: Context, parameters: WorkerParameters) :
             Reminders.show(
                 context,
                 "join:${request.id}",
-                context.getString(R.string.wants_to_join, name),
+                context.getString(
+                    if (request.newPhone) R.string.wants_to_sign_in else R.string.wants_to_join,
+                    name,
+                ),
                 context.getString(R.string.notice_join_text),
             )
         }

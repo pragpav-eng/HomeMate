@@ -21,6 +21,7 @@ import com.homemate.app.core.ui.PrimaryButton
 import com.homemate.app.core.ui.SecondaryButton
 import com.homemate.app.feature.auth.data.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,8 +38,12 @@ class WaitingViewModel @Inject constructor(
     private val _offline = MutableStateFlow(false)
     val offline: StateFlow<Boolean> = _offline.asStateFlow()
 
+    private var checking: Job? = null
+
+    /** One at a time: a sleeping server can take a minute to answer. */
     fun check() {
-        viewModelScope.launch {
+        if (checking?.isActive == true) return
+        checking = viewModelScope.launch {
             _offline.value = repository.checkJoin() is ApiResult.NoConnection
         }
     }
@@ -75,6 +80,13 @@ fun WaitingScreen(
                 stringResource(R.string.waiting_explanation, pending.familyName),
                 style = MaterialTheme.typography.bodyLarge,
             )
+            if (pending.code.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.your_check_code, pending.code),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            }
+            Text(stringResource(R.string.waiting_no_admin))
             if (offline) {
                 Text(
                     stringResource(R.string.error_no_connection),

@@ -46,6 +46,8 @@ data class JoinResponse(
     val refreshToken: String? = null,
     val pending: Boolean = false,
     val requestToken: String? = null,
+    /** The admin sees the same one, to know which phone they accept. */
+    val code: String = "",
 )
 
 @Serializable

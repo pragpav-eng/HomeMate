@@ -34,6 +34,7 @@ data class PendingJoin(
     val requestToken: String,
     val familyName: String,
     val declined: Boolean = false,
+    val code: String = "",
 )
 
 /** The signed-in session, saved encrypted with an Android Keystore key. */

@@ -40,7 +40,11 @@ object NetworkModule {
         json,
     )
 
-    private fun client() = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS)
+    // Long, because a free server takes about a minute to wake up.
+    private fun client() = OkHttpClient.Builder()
+        .callTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
 
     private fun retrofit(client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()
         .baseUrl(BuildConfig.API_BASE_URL)

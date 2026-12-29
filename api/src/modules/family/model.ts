@@ -42,12 +42,28 @@ const membershipSchema = new Schema(
       enum: ['active', 'left', 'removed', 'pending', 'declined'],
       default: 'active',
     },
-    /** True between being accepted and first signing in with the request. */
-    awaitingSignIn: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
 membershipSchema.index({ homeId: 1, relation: 1, nameKey: 1 }, { unique: true });
 
+/**
+ * One phone waiting for an admin to let it in: a new person, or a member signing
+ * in again. The admin compares `code` with the one that phone shows.
+ */
+const signInRequestSchema = new Schema(
+  {
+    homeId: { type: Schema.Types.ObjectId, ref: 'Home', required: true, index: true },
+    memberId: { type: Schema.Types.ObjectId, ref: 'Membership', required: true },
+    code: { type: String, required: true },
+    /** `used` once the accepted phone has signed in. */
+    status: { type: String, enum: ['pending', 'approved', 'declined', 'used'], default: 'pending' },
+    expiresAt: { type: Date, required: true, expires: 0 },
+    usedAt: { type: Date, default: null },
+  },
+  { timestamps: true },
+);
+
+export const SignInRequest = mongoose.model('SignInRequest', signInRequestSchema);
 export const Home = mongoose.model('Home', homeSchema);
 export const Membership = mongoose.model('Membership', membershipSchema);

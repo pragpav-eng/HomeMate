@@ -30,7 +30,14 @@ data class Member(
 
 /** Someone waiting for an admin to accept them. */
 @Serializable
-data class JoinRequest(val id: String, val relation: String, val name: String)
+data class JoinRequest(
+    val id: String,
+    val relation: String,
+    val name: String,
+    val code: String = "",
+    /** Already in the family, signing in on another phone. */
+    val newPhone: Boolean = false,
+)
 
 @Serializable
 data class FamilyName(val name: String)

@@ -27,7 +27,7 @@ class RemoteAuthRepository @Inject constructor(
         val response = api.joinFamily(request)
         val token = response.requestToken
         if (response.pending && token != null) {
-            store.savePending(PendingJoin(token, response.family.name))
+            store.savePending(PendingJoin(token, response.family.name, code = response.code))
         } else {
             signIn(
                 AuthResponse(
@@ -43,6 +43,8 @@ class RemoteAuthRepository @Inject constructor(
         val pending = store.pending.value?.takeIf { !it.declined } ?: return ApiResult.Success(Unit)
         val result = apiCall {
             val answer = api.joinStatus(JoinStatusRequest(pending.requestToken))
+            // Cancelled or replaced while we waited: the answer no longer counts.
+            if (store.pending.value?.requestToken != pending.requestToken) return@apiCall
             when (answer.status) {
                 "accepted" -> answer.session?.let(::signIn)
                 "declined" -> store.savePending(pending.copy(declined = true))

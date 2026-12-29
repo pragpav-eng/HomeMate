@@ -4,7 +4,7 @@ import { recordActivity } from '../activity/model.js';
 import type { CurrentMember } from '../auth/member.js';
 import { Bill } from '../bills/model.js';
 import type { Tokens } from '../auth/tokens.js';
-import { Home, Membership } from '../family/model.js';
+import { Home, Membership, SignInRequest } from '../family/model.js';
 
 const notFound = () => new AppError(404, 'NOT_FOUND', 'That person is not in your family');
 const adminOnly = () => new AppError(403, 'ADMIN_ONLY', 'Only an admin can do this');
@@ -55,18 +55,27 @@ async function findMember(actor: CurrentMember, id: string, session: ClientSessi
 
 export function createMemberService(tokens: Tokens) {
   return {
-    /** Lets a waiting person in, or turns them away. */
+    /** Lets a waiting phone in, or turns it away. */
     async answerRequest(actor: CurrentMember, id: string, accept: boolean) {
       await changeMembers(actor, async (session) => {
         if (!isValidObjectId(id)) throw notFound();
-        const member = await Membership.findOne({
+        const request = await SignInRequest.findOne({
           _id: id,
           homeId: actor.homeId,
           status: 'pending',
         }).session(session);
+        if (!request) throw notFound();
+        const member = await Membership.findOne({
+          _id: request.memberId,
+          homeId: actor.homeId,
+          status: { $in: ['pending', 'active'] },
+        }).session(session);
         if (!member) throw notFound();
+        request.status = accept ? 'approved' : 'declined';
+        await request.save({ session });
+        // Someone already in the family stays in it, whatever the answer.
+        if (member.status === 'active') return;
         member.status = accept ? 'active' : 'declined';
-        member.awaitingSignIn = accept;
         await member.save({ session });
         if (!accept) return;
         await recordActivity(
@@ -109,6 +118,7 @@ export function createMemberService(tokens: Tokens) {
         const member = await findMember(actor, id, session);
         member.status = 'removed';
         await member.save({ session });
+        await SignInRequest.deleteMany({ memberId: member._id }, { session });
         await Bill.updateMany(
           { homeId: actor.homeId, assignedTo: member._id, status: 'unpaid' },
           { assignedTo: null },

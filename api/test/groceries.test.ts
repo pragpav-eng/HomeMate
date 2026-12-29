@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { Membership } from '../src/modules/family/model.js';
+import { Membership, SignInRequest } from '../src/modules/family/model.js';
 import { todayInIndia } from '../src/lib/dates.js';
 import { GroceryItem, Purchase } from '../src/modules/groceries/model.js';
 
@@ -45,9 +45,15 @@ async function signIn(url: string, familyName: string, relation: string): Promis
   const payload = { familyName, relation, pin: '482915' };
   let body = (await app.inject({ method: 'POST', url, payload })).json();
   if (body.pending) {
-    // An admin accepts, then the same details sign straight in.
+    // An admin accepts, then the waiting phone picks up its sign-in.
     await Membership.updateMany({ status: 'pending' }, { status: 'active' });
-    body = (await app.inject({ method: 'POST', url, payload })).json();
+    await SignInRequest.updateMany({ status: 'pending' }, { status: 'approved' });
+    const answer = await app.inject({
+      method: 'POST',
+      url: '/families/join/status',
+      payload: { requestToken: body.requestToken },
+    });
+    body = answer.json().session;
   }
   const family = (await call(body, 'GET', '/family')).json();
   return {

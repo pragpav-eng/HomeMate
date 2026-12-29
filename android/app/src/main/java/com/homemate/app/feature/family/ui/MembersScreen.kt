@@ -112,10 +112,14 @@ private fun JoinRequests(viewModel: FamilyViewModel) {
         SoftCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    stringResource(R.string.wants_to_join, name),
+                    stringResource(
+                        if (request.newPhone) R.string.wants_to_sign_in else R.string.wants_to_join,
+                        name,
+                    ),
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(stringResource(R.string.joins_as, relation))
+                Text(stringResource(R.string.match_check_code, request.code))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { viewModel.answer(request, accept = true) },

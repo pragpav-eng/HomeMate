@@ -29,11 +29,23 @@ android {
         versionName = "0.1.0"
     }
 
+    // Made by scripts/create-release-key.sh. Without it, release builds stay unsigned.
+    val releaseStore = localProperties.getProperty("RELEASE_STORE_FILE")
+    if (releaseStore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(releaseStore)
+            storePassword = localProperties.getProperty("RELEASE_STORE_PASSWORD")
+            keyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
+            keyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("String", "API_BASE_URL", apiUrl("API_BASE_URL", "http://127.0.0.1:3000/"))
         }
         release {
+            signingConfig = signingConfigs.findByName("release")
             buildConfigField("String", "API_BASE_URL", apiUrl("RELEASE_API_BASE_URL", "https://api.invalid/"))
             isMinifyEnabled = true
             isShrinkResources = true

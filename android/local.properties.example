@@ -4,3 +4,8 @@ sdk.dir=/Users/YOUR_NAME/Library/Android/sdk
 API_BASE_URL=http://127.0.0.1:3000/
 # Required for release builds (must be https)
 # RELEASE_API_BASE_URL=https://your-api.example/
+# Release signing, written for you by scripts/create-release-key.sh
+# RELEASE_STORE_FILE=/Users/YOUR_NAME/homemate-release.jks
+# RELEASE_STORE_PASSWORD=
+# RELEASE_KEY_ALIAS=homemate
+# RELEASE_KEY_PASSWORD=

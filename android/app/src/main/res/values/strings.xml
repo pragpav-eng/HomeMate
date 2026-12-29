@@ -312,7 +312,11 @@
     <string name="action_accept">Accept</string>
     <string name="action_decline">Decline</string>
     <string name="title_waiting">Waiting for the admin</string>
-    <string name="waiting_explanation">Your request to join “%1$s” was sent. An admin of the family has to accept it. You can close the app; we check now and then.</string>
+    <string name="waiting_explanation">Your request for “%1$s” was sent. An admin of the family has to accept it. You can close the app; we check now and then.</string>
+    <string name="your_check_code">Your code: %1$s</string>
+    <string name="waiting_no_admin">Tell the admin this code. If no admin can answer, cancel and use “Forgot PIN” with your recovery code.</string>
+    <string name="wants_to_sign_in">%1$s wants to sign in on a new phone</string>
+    <string name="match_check_code">Code %1$s. Accept only if their phone shows the same code.</string>
     <string name="title_declined">Request declined</string>
     <string name="declined_explanation">An admin of “%1$s” did not accept your request. Ask them, then try again.</string>
     <string name="action_check_now">Check now</string>
@@ -320,7 +324,7 @@
     <string name="title_cannot_log_out">Can\'t log out yet</string>
     <string name="action_choose_admin">Choose an admin</string>
     <plurals name="waiting_to_join">
-        <item quantity="one">%1$d person wants to join</item>
-        <item quantity="other">%1$d people want to join</item>
+        <item quantity="one">%1$d person is waiting to get in</item>
+        <item quantity="other">%1$d people are waiting to get in</item>
     </plurals>
 </resources>

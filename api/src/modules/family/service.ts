@@ -1,12 +1,13 @@
+import { randomInt } from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
-import type { Types } from 'mongoose';
+import mongoose, { type ClientSession, type Types } from 'mongoose';
 import { normaliseCode, randomCode } from '../../lib/codes.js';
 import { AppError } from '../../lib/errors.js';
 import { recordActivity } from '../activity/model.js';
 import type { CurrentMember } from '../auth/member.js';
 import type { Tokens } from '../auth/tokens.js';
 import { takeAttempt } from './attempts.js';
-import { Home, Membership, type Relation } from './model.js';
+import { Home, Membership, SignInRequest, type Relation } from './model.js';
 
 interface Who {
   familyName: string;
@@ -28,6 +29,27 @@ async function newRecoveryCode() {
 
 /** More waiting requests than this and new ones are refused. */
 const MAX_WAITING = 10;
+const REQUEST_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A phone whose reply was lost may ask for its accepted sign-in again. */
+const CLAIM_GRACE_MS = 2 * 60 * 1000;
+
+/** Refuses when the admin's list is full. A person's own request does not count. */
+async function checkRoom(
+  homeId: Types.ObjectId,
+  memberId?: Types.ObjectId,
+  session?: ClientSession,
+) {
+  const waiting = await SignInRequest.countDocuments({
+    homeId,
+    status: 'pending',
+    expiresAt: { $gt: new Date() },
+    ...(memberId && { memberId: { $ne: memberId } }),
+  }).session(session ?? null);
+  if (waiting >= MAX_WAITING) {
+    throw new AppError(409, 'TOO_MANY_REQUESTS', 'Ask your admin to clear the waiting requests');
+  }
+}
 
 const removed = () => new AppError(403, 'REMOVED', 'You are no longer a member of this family');
 
@@ -53,12 +75,8 @@ async function findOrAddMember(homeId: Types.ObjectId, who: Who, status: 'active
   if (found) return found;
 
   const nameKey = key(who.name);
-  if (status === 'pending') {
-    const waiting = await Membership.countDocuments({ homeId, status: 'pending' });
-    if (waiting >= MAX_WAITING) {
-      throw new AppError(409, 'TOO_MANY_REQUESTS', 'Ask your admin to clear the waiting requests');
-    }
-  }
+  // Before recording them, so a full list leaves nothing behind.
+  if (status === 'pending') await checkRoom(homeId);
   const identity = { homeId, relation: who.relation, nameKey };
   try {
     const added = await Membership.create({ ...identity, name: who.name, role: 'member', status });
@@ -87,6 +105,28 @@ const recordJoined = (member: { _id: Types.ObjectId; homeId: Types.ObjectId }) =
     entityId: member._id,
   });
 
+/** A newer request for the same person replaces the older one. */
+async function askAdmin(homeId: Types.ObjectId, memberId: Types.ObjectId) {
+  return mongoose.connection.transaction(async (session) => {
+    // Writing the home runs these one at a time.
+    await Home.updateOne({ _id: homeId }, { $inc: { memberVersion: 1 } }, { session });
+    await checkRoom(homeId, memberId, session);
+    await SignInRequest.deleteMany({ memberId }, { session });
+    const [request] = await SignInRequest.create(
+      [
+        {
+          homeId,
+          memberId,
+          code: String(randomInt(10_000)).padStart(4, '0'),
+          expiresAt: new Date(Date.now() + REQUEST_LIFE_MS),
+        },
+      ],
+      { session },
+    );
+    return request!;
+  });
+}
+
 export function createFamilyService(tokens: Tokens) {
   // Checked for unknown families, so they take as long as known ones.
   const dummyHash = hash(randomCode(12));
@@ -100,6 +140,12 @@ export function createFamilyService(tokens: Tokens) {
       family: { name: home.name },
       member: { relation: member.relation, name: member.name ?? '' },
     };
+  }
+
+  /** With no admin signed in anywhere, nobody could accept a returning member. */
+  async function adminCanAnswer(homeId: Types.ObjectId) {
+    const admins = await Membership.find({ homeId, role: 'admin', status: 'active' }, { _id: 1 });
+    return tokens.anySignedIn(admins.map((admin) => admin._id as Types.ObjectId));
   }
 
   return {
@@ -148,10 +194,14 @@ export function createFamilyService(tokens: Tokens) {
       if (!(await verify(home.pinHash, input.pin))) return attempt.failed(wrongLogin());
       await attempt.succeeded();
       const member = await findOrAddMember(home._id, input, 'pending');
-      if (member.status === 'active') return session(home, member);
+      if (member.status === 'active' && !(await adminCanAnswer(home._id))) {
+        return session(home, member);
+      }
+      const request = await askAdmin(home._id, member._id);
       return {
         pending: true as const,
-        requestToken: await tokens.issueJoinRequest(member.id),
+        requestToken: await tokens.issueJoinRequest(request.id),
+        code: request.code,
         family: { name: home.name },
       };
     },
@@ -159,15 +209,22 @@ export function createFamilyService(tokens: Tokens) {
     /** What a waiting person's phone asks. An accepted request signs in once. */
     async joinStatus(requestToken: string) {
       const id = await tokens.verifyJoinRequest(requestToken);
-      const member = await Membership.findById(id);
-      if (member?.status === 'pending') return { status: 'pending' as const };
-      if (member?.status !== 'active') return { status: 'declined' as const };
-      const claimed = await Membership.updateOne(
-        { _id: member._id, awaitingSignIn: true },
-        { awaitingSignIn: false },
+      const request = await SignInRequest.findById(id);
+      // Gone means replaced by a newer request, or cancelled by a new PIN.
+      if (!request || request.status === 'declined') return { status: 'declined' as const };
+      const member = await Membership.findById(request.memberId);
+      if (request.status === 'pending') {
+        const waiting = member?.status === 'pending' || member?.status === 'active';
+        return { status: waiting ? ('pending' as const) : ('declined' as const) };
+      }
+      const claimed = await SignInRequest.updateOne(
+        { _id: request._id, status: 'approved' },
+        { status: 'used', usedAt: new Date() },
       );
-      const home = await Home.findById(member.homeId);
-      if (claimed.modifiedCount !== 1 || !home) {
+      const justUsed =
+        request.usedAt != null && Date.now() - request.usedAt.getTime() < CLAIM_GRACE_MS;
+      const home = await Home.findById(request.homeId);
+      if ((claimed.modifiedCount !== 1 && !justUsed) || member?.status !== 'active' || !home) {
         throw new AppError(401, 'SESSION_EXPIRED', 'Please log in again');
       }
       return { status: 'accepted' as const, session: await session(home, member) };
@@ -216,6 +273,7 @@ export function createFamilyService(tokens: Tokens) {
       if (changed.modifiedCount !== 1) throw wrongRecovery();
       const members = await Membership.find({ homeId: home._id }, { _id: 1 });
       await tokens.revokeAll(members.map((m) => String(m._id)));
+      await SignInRequest.deleteMany({ homeId: home._id });
       return { ...(await session(home, member)), recoveryCode: recovery.shown };
     },
 
@@ -229,13 +287,31 @@ export function createFamilyService(tokens: Tokens) {
         _id: 1,
       });
       // Only admins see who is waiting.
-      const waiting =
+      const asked =
         me.role === 'admin'
-          ? await Membership.find({ homeId: me.homeId, status: 'pending' }).sort({ updatedAt: 1 })
+          ? await SignInRequest.find({ homeId: me.homeId, status: 'pending' }).sort({
+              createdAt: 1,
+            })
           : [];
+      const askers = await Membership.find({
+        _id: { $in: asked.map((r) => r.memberId) },
+        homeId: me.homeId,
+        status: { $in: ['pending', 'active'] },
+      });
+      const requests = asked.flatMap((request) => {
+        const member = askers.find((m) => m._id.equals(request.memberId));
+        if (!member) return [];
+        return {
+          id: String(request._id),
+          relation: member.relation,
+          name: member.name,
+          code: request.code,
+          newPhone: member.status === 'active',
+        };
+      });
       return {
         family: { name: home.name },
-        requests: waiting.map((m) => ({ id: String(m._id), relation: m.relation, name: m.name })),
+        requests,
         members: members.map((m) => ({
           id: String(m._id),
           relation: m.relation,

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { jwtVerify, SignJWT } from 'jose';
+import type { Types } from 'mongoose';
 import { AppError } from '../../lib/errors.js';
 import { Session } from './model.js';
 
@@ -46,10 +47,10 @@ export function createTokens(secret: string) {
   return {
     issue,
 
-    issueJoinRequest(memberId: string): Promise<string> {
+    issueJoinRequest(requestId: string): Promise<string> {
       return new SignJWT({})
         .setProtectedHeader({ alg: 'HS256' })
-        .setSubject(memberId)
+        .setSubject(requestId)
         .setIssuedAt()
         .setExpirationTime(JOIN_TTL)
         .sign(joinKey);
@@ -63,6 +64,17 @@ export function createTokens(secret: string) {
         // fall through to the same error for every bad token
       }
       throw expired();
+    },
+
+    /** Whether any of these people is signed in on some phone. */
+    async anySignedIn(memberIds: Types.ObjectId[]): Promise<boolean> {
+      const live = await Session.exists({
+        memberId: { $in: memberIds },
+        expiresAt: { $gt: new Date() },
+        // A token being refreshed is briefly revoked before its successor exists.
+        $or: [{ revokedAt: null }, { rotatedAt: { $gt: new Date(Date.now() - RETRY_GRACE_MS) } }],
+      });
+      return live !== null;
     },
 
     /** Whose sign-in this is, while it is still usable. */
@@ -100,7 +112,10 @@ export function createTokens(secret: string) {
 
     async revoke(refreshToken: string): Promise<void> {
       const session = await Session.findOne({ tokenHash: sha256(refreshToken) });
-      if (session) await revokeFamily(session.familyId);
+      if (!session) return;
+      await revokeFamily(session.familyId);
+      // Signed out on purpose, so no longer "just refreshed".
+      await Session.updateMany({ familyId: session.familyId }, { rotatedAt: null });
     },
 
     async revokeAll(memberIds: string[]): Promise<void> {
@@ -108,6 +123,7 @@ export function createTokens(secret: string) {
         { memberId: { $in: memberIds }, revokedAt: null },
         { revokedAt: new Date() },
       );
+      await Session.updateMany({ memberId: { $in: memberIds } }, { rotatedAt: null });
     },
 
     async verifyAccess(token: string): Promise<string> {
